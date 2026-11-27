@@ -156,6 +156,52 @@ Notes:
 - The container exits at startup with an error in `podman logs check-certs` if `/data/urls.txt` is missing.
 - `podman stop check-certs` stops it cleanly.
 
+## Custom CA certificates
+
+The "not trusted" check uses the system's trusted CA certificates. To trust other CAs, such as an internal company CA, use the standard `SSL_CERT_DIR` and `SSL_CERT_FILE` environment variables. These work on Linux and other Unix systems except macOS, which always uses the system keychain, and therefore in the container.
+
+Certificates must be PEM files. A file may contain several certificates. Every file in an `SSL_CERT_DIR` directory is read, whatever its name.
+
+### Add CAs to the public ones
+
+Put your CA certificates in a directory and point `SSL_CERT_DIR` at it. Public sites stay trusted.
+
+```sh
+SSL_CERT_DIR=./ca-certs ./check-certs -file urls.txt
+```
+
+In the container:
+
+```sh
+podman run -d --name check-certs -p 8080:8080 \
+  -v ./urls.txt:/data/urls.txt:ro,Z \
+  -v ./ca-certs:/certs:ro,Z -e SSL_CERT_DIR=/certs \
+  check-certs
+```
+
+### Replace the trusted CAs
+
+To trust only your own CAs, mount your bundle over the image's bundle:
+
+```sh
+podman run -d --name check-certs -p 8080:8080 \
+  -v ./urls.txt:/data/urls.txt:ro,Z \
+  -v ./my-ca-bundle.pem:/etc/ssl/certs/ca-certificates.crt:ro,Z \
+  check-certs
+```
+
+Outside the container, or as an alternative to the mount, set both variables. `SSL_CERT_DIR` must point at a directory that doesn't exist or is empty:
+
+```sh
+SSL_CERT_FILE=./my-ca-bundle.pem SSL_CERT_DIR=/nonexistent ./check-certs -file urls.txt
+```
+
+`SSL_CERT_FILE` on its own does **not** replace the system CAs, because the certificates in the default directory (`/etc/ssl/certs`, which holds the image's bundle) are still loaded. On its own it adds CAs, like `SSL_CERT_DIR`.
+
+### Changing the CAs
+
+The CA certificates are loaded once, at the first check. After changing them, restart the web server or container (`podman restart check-certs`).
+
 ## Development
 
 ```sh
