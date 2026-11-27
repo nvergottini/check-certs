@@ -68,7 +68,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	excludeErrors := fs.Bool("exclude-errors", false, "hide URLs with errors other than an expired certificate")
 	timeout := fs.Duration("timeout", 10*time.Second, "time limit per URL for DNS, connect and handshake")
 	concurrency := fs.Int("concurrency", 10, "number of URLs to check at once")
-	format := fs.String("format", "table", "output format: table or csv")
+	format := fs.String("format", "table", "output format: table, csv or html")
 	urls, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
@@ -77,8 +77,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 		return 2
 	}
-	if *format != "table" && *format != "csv" {
-		fmt.Fprintf(stderr, "check-certs: unknown format %q (want table or csv)\n", *format)
+	if *format != "table" && *format != "csv" && *format != "html" {
+		fmt.Fprintf(stderr, "check-certs: unknown format %q (want table, csv or html)\n", *format)
 		return 2
 	}
 	if *concurrency < 1 {
@@ -97,9 +97,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if *format == "csv" {
+	switch *format {
+	case "csv":
 		err = writeCSV(stdout, shown)
-	} else {
+	case "html":
+		err = writeHTML(stdout, shown, now)
+	default:
 		err = writeTable(stdout, shown)
 	}
 	if err != nil {
