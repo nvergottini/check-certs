@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/csv"
 	"flag"
@@ -16,10 +17,15 @@ import (
 )
 
 const usageText = `Usage: check-certs [options] URL...
+       check-certs [options] -file FILE
 
 Checks the TLS certificate of each URL and prints a report. A URL may be a bare
 host (example.com), host:port (example.com:8443) or a full URL
 (https://example.com:8443/path). The port defaults to 443.
+
+With -file, URLs are read from FILE (or standard input if FILE is "-"), one per
+line. Blank lines and lines starting with # are ignored. -file cannot be
+combined with URLs on the command line.
 
 To connect to a specific IP address instead of resolving the host with DNS,
 append it after a comma: www.example.com,10.10.10.10. The host name is still
@@ -54,10 +60,10 @@ func (f filter) keep(r Result, now time.Time) bool {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check-certs", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
@@ -69,9 +75,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 	timeout := fs.Duration("timeout", 10*time.Second, "time limit per URL for DNS, connect and handshake")
 	concurrency := fs.Int("concurrency", 10, "number of URLs to check at once")
 	format := fs.String("format", "table", "output format: table, csv or html")
+	file := fs.String("file", "", "read URLs from `path`, one per line (\"-\" for standard input)")
 	urls, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
+	}
+	if *file != "" {
+		if len(urls) > 0 {
+			fmt.Fprintln(stderr, "check-certs: -file cannot be combined with URLs on the command line")
+			return 2
+		}
+		urls, err = readURLFile(*file, stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "check-certs: %v\n", err)
+			return 2
+		}
+		if len(urls) == 0 {
+			fmt.Fprintf(stderr, "check-certs: no URLs in %s\n", *file)
+			return 2
+		}
 	}
 	if len(urls) == 0 {
 		fs.Usage()
@@ -116,6 +138,33 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return 0
+}
+
+// readURLFile reads one URL per line from path, or from stdin if path is "-".
+// Surrounding whitespace is trimmed; blank lines and # comments are skipped.
+func readURLFile(path string, stdin io.Reader) ([]string, error) {
+	r := stdin
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		r = f
+	}
+	var urls []string
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		urls = append(urls, line)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("reading %s: %v", path, err)
+	}
+	return urls, nil
 }
 
 // parseInterspersed parses flags that may appear before, between or after

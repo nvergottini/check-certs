@@ -1,0 +1,32 @@
+# Sample URL list for check-certs. Run: ./check-certs -file urls.sample.txt
+# One URL per line; blank lines and lines starting with # are ignored.
+
+# Well-known sites (should pass)
+google.com
+https://www.github.com
+wikipedia.org
+www.mozilla.org
+https://go.dev/doc/
+cloudflare.com
+www.apple.com
+microsoft.com:443
+letsencrypt.org
+www.python.org
+stackoverflow.com
+www.debian.org
+archlinux.org
+
+# Deliberately broken certificates (badssl.com test hosts)
+expired.badssl.com
+wrong.host.badssl.com
+self-signed.badssl.com
+untrusted-root.badssl.com
+
+# IP override: real name, address taken from DNS by hand (should pass)
+one.one.one.one,1.1.1.1
+
+# Does not resolve (.invalid is reserved and never exists)
+no-such-host.invalid
+
+# Valid site name, but nothing listens on this port
+www.github.com:8443

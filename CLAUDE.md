@@ -17,7 +17,7 @@ go vet ./... && gofmt -l .         # lint
 Single `main` package, standard library only.
 
 - `check.go`: `Checker.Check` takes one URL through parse (`splitOverride` strips an optional `,IP` suffix that replaces DNS; the host still drives SNI and the SAN check) → DNS → TCP connect (tries each resolved IP) → TLS handshake → manual verification. It never returns an error: every problem becomes an `Issue` with an `IssueKind` on the `Result`, and the stage that failed determines which later columns stay empty.
-- `main.go`: flag parsing, concurrent fan-out (`checkAll` keeps results in input order), the `filter` for `-expiring`/`-exclude-errors`, and output (table and CSV in `main.go`, a standalone HTML page via `html/template` in `html.go`; all three share `row()` for cell text). Exit codes: 0 if no shown row has an issue, 1 if one does, 2 on usage errors.
+- `main.go`: flag parsing (URLs come from arguments or `-file`, never both), concurrent fan-out (`checkAll` keeps results in input order), the `filter` for `-expiring`/`-exclude-errors`, and output (table and CSV in `main.go`, a standalone HTML page via `html/template` in `html.go`; all three share `row()` for cell text). Exit codes: 0 if no shown row has an issue, 1 if one does, 2 on usage errors.
 
 Things that aren't obvious from a quick read:
 
