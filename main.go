@@ -19,6 +19,7 @@ import (
 
 const usageText = `Usage: check-certs [options] URL...
        check-certs [options] -file FILE
+       check-certs -serve -file FILE [-listen ADDR] [options]
 
 Checks the TLS certificate of each URL and prints a report. A URL may be a bare
 host (example.com), host:port (example.com:8443) or a full URL
@@ -32,6 +33,14 @@ To connect to a specific IP address instead of resolving the host with DNS,
 append it after a comma: www.example.com,10.10.10.10. The host name is still
 used for SNI and for checking the certificate's SAN. The report shows the URL
 without the override and marks the IP address with a "*".
+
+With -serve, check-certs runs a web server (port 8080 by default) instead of
+printing a report. The page shows an HTML report, with links at the top to
+show all certificates or only those expired or expiring within 30 or 7 days.
+Check results are cached for -cache-ttl (10 minutes by default); the "Refresh
+now" button checks everything again. FILE is re-read on every page load, and
+a change to its URLs is picked up immediately. -expiring and -format do not
+apply with -serve; -exclude-errors, -timeout and -concurrency do.
 
 Exit status: 0 if no reported URL has an error, 1 if any does, 2 on bad usage.
 
@@ -77,9 +86,18 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	concurrency := fs.Int("concurrency", 10, "number of URLs to check at once")
 	format := fs.String("format", "table", "output format: table, csv or html")
 	file := fs.String("file", "", "read URLs from `path`, one per line (\"-\" for standard input)")
+	serveMode := fs.Bool("serve", false, "run a web server that generates the report from -file on each request")
+	listen := fs.String("listen", ":8080", "`address` for -serve to listen on")
+	cacheTTL := fs.Duration("cache-ttl", 10*time.Minute, "how long -serve reuses check results before checking again (0 = never cache)")
 	urls, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
+	}
+	if *concurrency < 1 {
+		*concurrency = 1
+	}
+	if *serveMode {
+		return runServe(fs, urls, *file, *listen, *timeout, *concurrency, *excludeErrors, *cacheTTL, stderr)
 	}
 	if *file != "" {
 		if len(urls) > 0 {
@@ -104,10 +122,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "check-certs: unknown format %q (want table, csv or html)\n", *format)
 		return 2
 	}
-	if *concurrency < 1 {
-		*concurrency = 1
-	}
-
 	checker := newChecker(*timeout)
 	results := checkAll(context.Background(), checker, urls, *concurrency)
 
@@ -124,7 +138,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "csv":
 		err = writeCSV(stdout, shown)
 	case "html":
-		err = writeHTML(stdout, shown, now)
+		err = writeHTML(stdout, shown, now, nil)
 	default:
 		termWidth := 0
 		if f, ok := stdout.(*os.File); ok {
@@ -141,6 +155,48 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if len(r.Issues) > 0 {
 			return 1
 		}
+	}
+	return 0
+}
+
+// runServe validates the -serve options and runs the web server.
+func runServe(fs *flag.FlagSet, urls []string, file, listen string, timeout time.Duration, concurrency int, excludeErrors bool, cacheTTL time.Duration, stderr io.Writer) int {
+	usageErr := func(msg string) int {
+		fmt.Fprintf(stderr, "check-certs: %s\n", msg)
+		return 2
+	}
+	if len(urls) > 0 {
+		return usageErr("-serve reads URLs from -file; it cannot be combined with URLs on the command line")
+	}
+	if file == "" || file == "-" {
+		return usageErr("-serve needs -file with the path of a URL file")
+	}
+	var bad error
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "expiring" || f.Name == "format" {
+			bad = fmt.Errorf("-%s cannot be used with -serve; the web page chooses the view", f.Name)
+		}
+	})
+	if bad != nil {
+		return usageErr(bad.Error())
+	}
+	// Fail at startup, not on the first request, if the file is missing
+	// (for example because the bind mount was left out).
+	if _, err := readURLFile(file, nil); err != nil {
+		return usageErr(err.Error())
+	}
+
+	s := &reportServer{
+		checker:       newChecker(timeout),
+		file:          file,
+		concurrency:   concurrency,
+		excludeErrors: excludeErrors,
+		ttl:           max(cacheTTL, 0),
+		logw:          stderr,
+	}
+	if err := serve(listen, s); err != nil {
+		fmt.Fprintf(stderr, "check-certs: %v\n", err)
+		return 1
 	}
 	return 0
 }

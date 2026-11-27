@@ -15,7 +15,7 @@ func TestWriteHTML(t *testing.T) {
 		{Input: "pin.test", IP: "192.0.2.3", IPGiven: true, NotAfter: now.Add(24 * time.Hour)},
 	}
 	var b strings.Builder
-	if err := writeHTML(&b, results, now); err != nil {
+	if err := writeHTML(&b, results, now, nil); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -40,7 +40,7 @@ func TestWriteHTML(t *testing.T) {
 
 func TestWriteHTMLEmpty(t *testing.T) {
 	var b strings.Builder
-	if err := writeHTML(&b, nil, time.Now()); err != nil {
+	if err := writeHTML(&b, nil, time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if out := b.String(); !strings.Contains(out, "No certificates found") || !strings.Contains(out, "<th>URL</th>") {
@@ -61,7 +61,7 @@ func TestWriteHTMLOverrideNote(t *testing.T) {
 		{[]Result{plain, pinned}, true},
 	} {
 		var b strings.Builder
-		if err := writeHTML(&b, tt.results, time.Now()); err != nil {
+		if err := writeHTML(&b, tt.results, time.Now(), nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := strings.Contains(b.String(), note); got != tt.want {

@@ -16,6 +16,15 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
   body { font-family: system-ui, sans-serif; margin: 2rem; color: #1f2328; background: #fff; }
   h1 { font-size: 1.4rem; margin-bottom: 0.25rem; }
   p.meta { color: #59636e; margin-top: 0; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0.75rem 0; }
+  nav { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  form.refresh { margin: 0; }
+  form.refresh button { font: inherit; padding: 0.35rem 0.9rem; border: 1px solid #1f883d; border-radius: 6px; background: #1f883d; color: #fff; cursor: pointer; }
+  form.refresh button:hover { background: #1a7f37; }
+  form.refresh button:disabled { opacity: 0.6; cursor: progress; }
+  nav a { padding: 0.35rem 0.8rem; border: 1px solid #d1d9e0; border-radius: 999px; color: #0969da; text-decoration: none; }
+  nav a:hover { background: #f6f8fa; }
+  nav a.active { background: #0969da; border-color: #0969da; color: #fff; }
   p.note { color: #59636e; font-size: 0.9rem; margin-top: 0.75rem; }
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: 0.4rem 0.75rem; border-bottom: 1px solid #d1d9e0; vertical-align: top; }
@@ -28,6 +37,9 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
     body { color: #e6edf3; background: #0d1117; }
     p.meta, p.note, td.empty { color: #9198a1; }
     th { background: #151b23; }
+    nav a { border-color: #3d444d; color: #4493f8; }
+    nav a:hover { background: #151b23; }
+    nav a.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
     th, td { border-color: #3d444d; }
     tr.expired td { background: #3c1618; }
     tr.error td { background: #332b00; }
@@ -36,7 +48,16 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
 </head>
 <body>
 <h1>Certificate Report</h1>
-<p class="meta">Generated {{.Generated}} · {{len .Rows}} URL(s)</p>
+{{- with .Web}}
+<div class="toolbar">
+<nav>{{range .Nav}}<a href="{{.URL}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>
+<form class="refresh" method="post" action="refresh" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Checking…'">
+{{- if ge .Days 0}}<input type="hidden" name="days" value="{{.Days}}">{{end -}}
+<button type="submit">Refresh now</button>
+</form>
+</div>
+{{- end}}
+<p class="meta">Checked {{.Generated}} · {{len .Rows}} URL(s){{with .Web}}{{with .NextCheck}} · cached until {{.}}{{end}}{{end}}</p>
 <table>
 <thead><tr>{{range .Header}}<th>{{.}}</th>{{end}}</tr></thead>
 <tbody>
@@ -65,9 +86,25 @@ type htmlRow struct {
 	Cells []string
 }
 
+// webControls are the parts of the page only the web server shows.
+type webControls struct {
+	Nav       []navLink // view links at the top of the page
+	Days      int       // current view's filter, kept across "Refresh now"; negative for all
+	NextCheck string    // when the cached results expire; empty if caching is off
+}
+
+// navLink is one entry in the row of view links at the top of the page.
+type navLink struct {
+	Label  string
+	URL    string
+	Active bool
+}
+
 // writeHTML writes a standalone HTML page. Rows whose only issue is an expired
 // certificate are tinted red; rows with any other issue are tinted yellow.
-func writeHTML(w io.Writer, results []Result, now time.Time) error {
+// checked is when the certificates were checked. web adds the server's view
+// links and refresh button; it is nil for the command-line report.
+func writeHTML(w io.Writer, results []Result, checked time.Time, web *webControls) error {
 	rows := make([]htmlRow, len(results))
 	for i, r := range results {
 		rows[i].Cells = row(r, true)
@@ -79,10 +116,11 @@ func writeHTML(w io.Writer, results []Result, now time.Time) error {
 		}
 	}
 	return htmlTmpl.Execute(w, map[string]any{
-		"Generated":  now.UTC().Format("2006-01-02 15:04 MST"),
+		"Generated":  checked.UTC().Format("2006-01-02 15:04 MST"),
 		"Header":     header,
 		"Rows":       rows,
 		"AnyIPGiven": anyIPGiven(results),
 		"Note":       overrideNote,
+		"Web":        web,
 	})
 }

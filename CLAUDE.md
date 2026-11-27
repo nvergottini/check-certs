@@ -10,6 +10,10 @@ go test ./...                      # all tests; no network needed
 go test -run 'TestCheck/expired' . # single test or subtest
 go vet ./... && gofmt -l .         # lint
 ./check-certs -expiring 30 example.com badhost:8443   # run
+./check-certs -serve -file urls.sample.txt            # web server on :8080
+
+podman build -t check-certs .                         # image (runs go test while building)
+podman run -d -p 8080:8080 -v ./urls.sample.txt:/data/urls.txt:ro,Z check-certs -timeout 5s
 ```
 
 ## Architecture
@@ -17,6 +21,8 @@ go vet ./... && gofmt -l .         # lint
 Single `main` package. The only dependency is `golang.org/x/term` (terminal width); everything else is standard library.
 
 - `check.go`: `Checker.Check` takes one URL through parse (`splitOverride` strips an optional `,IP` suffix that replaces DNS; the host still drives SNI and the SAN check) → DNS → TCP connect (tries each resolved IP) → TLS handshake → manual verification. It never returns an error: every problem becomes an `Issue` with an `IssueKind` on the `Result`, and the stage that failed determines which later columns stay empty.
+- `serve.go`: `-serve` mode. `reportServer.current` keeps one unfiltered `snapshot` of check results shared by all views, reused for `-cache-ttl` (default 10m). The URL file is still re-read on every request, and a different URL list invalidates the snapshot at once. `POST /refresh` (the "Refresh now" button) forces a new check and 303-redirects back to the view. The mutex is held during a check, so concurrent requests wait for and share it. Checks run detached from the request context so an abandoned page load still fills the cache. Views filter against the current time, not the check time. Redirects and links are relative (`./?days=N`) so the app works behind a proxy sub-path. `/healthz` is a cheap liveness check. `serve` handles SIGTERM itself because the program is PID 1 in the container.
+- `Containerfile`: two-stage build into `distroless/static:nonroot` (it supplies the CA bundle the trust check needs; there is no shell). `ENTRYPOINT` already includes `-serve -file /data/urls.txt`, so options after the image name on `podman run` are appended, and since a repeated flag's last value wins they can override those too. `/data/urls.txt` is meant to be bind-mounted.
 - `main.go`: flag parsing (URLs come from arguments or `-file`, never both), concurrent fan-out (`checkAll` keeps results in input order), the `filter` for `-expiring`/`-exclude-errors`, and output (table and CSV in `main.go`, a standalone HTML page via `html/template` in `html.go`; all three share `row()` for cell text; table and HTML mark override IPs with `*` and add `overrideNote`, CSV leaves the IP unmarked). Exit codes: 0 if no shown row has an issue, 1 if one does, 2 on usage errors.
 
 Things that aren't obvious from a quick read:
