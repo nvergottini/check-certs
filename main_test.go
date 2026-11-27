@@ -82,3 +82,30 @@ func TestRunFileUsageErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestOverrideMarking(t *testing.T) {
+	pinned := Result{Input: "b.test", IP: "192.0.2.2", IPGiven: true}
+	plain := Result{Input: "a.test", IP: "192.0.2.1"}
+
+	var table strings.Builder
+	if err := writeTable(&table, []Result{plain, pinned}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(table.String(), "192.0.2.2*") || !strings.Contains(table.String(), overrideNote) {
+		t.Errorf("table missing * or footnote:\n%s", table.String())
+	}
+
+	table.Reset()
+	writeTable(&table, []Result{plain})
+	if strings.Contains(table.String(), overrideNote) {
+		t.Errorf("table has footnote without any override:\n%s", table.String())
+	}
+
+	var csv strings.Builder
+	if err := writeCSV(&csv, []Result{plain, pinned}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(csv.String(), "*") || !strings.Contains(csv.String(), "b.test,192.0.2.2,") {
+		t.Errorf("CSV should list the IP without *:\n%s", csv.String())
+	}
+}

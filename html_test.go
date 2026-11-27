@@ -47,3 +47,25 @@ func TestWriteHTMLEmpty(t *testing.T) {
 		t.Errorf("empty report missing placeholder row or header:\n%s", out)
 	}
 }
+
+func TestWriteHTMLOverrideNote(t *testing.T) {
+	const note = "IP address given with the URL"
+	plain := Result{Input: "a.test", IP: "192.0.2.1"}
+	pinned := Result{Input: "b.test", IP: "192.0.2.2", IPGiven: true}
+	for _, tt := range []struct {
+		results []Result
+		want    bool
+	}{
+		{nil, false},
+		{[]Result{plain}, false},
+		{[]Result{plain, pinned}, true},
+	} {
+		var b strings.Builder
+		if err := writeHTML(&b, tt.results, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(b.String(), note); got != tt.want {
+			t.Errorf("%d result(s): footnote present = %v, want %v", len(tt.results), got, tt.want)
+		}
+	}
+}

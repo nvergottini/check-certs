@@ -209,7 +209,22 @@ func checkAll(ctx context.Context, c *Checker, urls []string, n int) []Result {
 
 var header = []string{"URL", "IP ADDRESS", "ISSUER", "END DATE", "ERRORS"}
 
-func row(r Result) []string {
+// overrideNote explains the "*" that marks an IP address given with the URL.
+const overrideNote = "* IP address given with the URL instead of looked up with DNS."
+
+// anyIPGiven reports whether any result shows an IP address from an override.
+func anyIPGiven(results []Result) bool {
+	for _, r := range results {
+		if r.IPGiven && r.IP != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// row returns the report cells for r. If markIP is true, an IP address from a
+// ",IP" override gets a "*" suffix.
+func row(r Result, markIP bool) []string {
 	end := ""
 	if r.HasCert() {
 		end = r.NotAfter.UTC().Format(time.DateOnly)
@@ -219,7 +234,7 @@ func row(r Result) []string {
 		msgs[i] = is.Message
 	}
 	ip := r.IP
-	if r.IPGiven && ip != "" {
+	if markIP && r.IPGiven && ip != "" {
 		ip += "*"
 	}
 	return []string{r.Input, ip, r.Issuer, end, strings.Join(msgs, "; ")}
@@ -229,7 +244,7 @@ func writeTable(w io.Writer, results []Result) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, strings.Join(header, "\t"))
 	for _, r := range results {
-		cols := row(r)
+		cols := row(r, true)
 		for i, c := range cols {
 			if c == "" {
 				cols[i] = "-"
@@ -237,14 +252,21 @@ func writeTable(w io.Writer, results []Result) error {
 		}
 		fmt.Fprintln(tw, strings.Join(cols, "\t"))
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if anyIPGiven(results) {
+		_, err := fmt.Fprintf(w, "\n%s\n", overrideNote)
+		return err
+	}
+	return nil
 }
 
 func writeCSV(w io.Writer, results []Result) error {
 	cw := csv.NewWriter(w)
 	cw.Write(header)
 	for _, r := range results {
-		cw.Write(row(r))
+		cw.Write(row(r, false))
 	}
 	cw.Flush()
 	return cw.Error()
