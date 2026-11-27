@@ -291,3 +291,22 @@ func TestCheckIPOverride(t *testing.T) {
 		t.Errorf("want invalid URL, got %+v", r.Issues)
 	}
 }
+
+func TestSANMismatchText(t *testing.T) {
+	tests := []struct {
+		dns  []string
+		ips  []net.IP
+		want string
+	}{
+		{nil, nil, "certificate has no SAN names, not valid for x.test"},
+		{[]string{"a.test"}, nil, "certificate is valid for a.test, not x.test"},
+		{[]string{"a.test", "b.test"}, []net.IP{net.ParseIP("192.0.2.1")}, "certificate is valid for a.test, b.test, 192.0.2.1, not x.test"},
+		{[]string{"a.test", "b.test", "c.test", "d.test", "e.test"}, nil, "certificate is valid for a.test, b.test, c.test and 2 more, not x.test"},
+	}
+	for _, tt := range tests {
+		leaf := &x509.Certificate{DNSNames: tt.dns, IPAddresses: tt.ips}
+		if got := sanMismatchText(leaf, "x.test"); got != tt.want {
+			t.Errorf("got %q, want %q", got, tt.want)
+		}
+	}
+}

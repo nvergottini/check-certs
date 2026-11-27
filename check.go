@@ -239,7 +239,7 @@ func (c *Checker) Check(ctx context.Context, raw string) Result {
 	}
 
 	if err := leaf.VerifyHostname(host); err != nil {
-		res.addIssue(IssueSANMismatch, "SAN mismatch: %s", strings.TrimPrefix(err.Error(), "x509: "))
+		res.addIssue(IssueSANMismatch, "SAN mismatch: %s", sanMismatchText(leaf, host))
 	}
 
 	// Check the chain at a moment inside the leaf's validity window so that an
@@ -263,6 +263,28 @@ func (c *Checker) Check(ctx context.Context, raw string) Result {
 		res.addIssue(IssueUntrusted, "not trusted: %s", strings.TrimPrefix(err.Error(), "x509: "))
 	}
 	return res
+}
+
+// maxSANNames is how many of a certificate's names a SAN mismatch lists
+// before summarizing the rest as "and N more".
+const maxSANNames = 3
+
+// sanMismatchText describes which names leaf is valid for, listing at most
+// maxSANNames of them, e.g. "certificate is valid for *.google.com,
+// google.com, *.gstatic.com and 60 more, not www.example.com".
+func sanMismatchText(leaf *x509.Certificate, host string) string {
+	names := append([]string(nil), leaf.DNSNames...)
+	for _, ip := range leaf.IPAddresses {
+		names = append(names, ip.String())
+	}
+	if len(names) == 0 {
+		return fmt.Sprintf("certificate has no SAN names, not valid for %s", host)
+	}
+	list := strings.Join(names[:min(len(names), maxSANNames)], ", ")
+	if extra := len(names) - maxSANNames; extra > 0 {
+		list += fmt.Sprintf(" and %d more", extra)
+	}
+	return fmt.Sprintf("certificate is valid for %s, not %s", list, host)
 }
 
 func issuerName(cert *x509.Certificate) string {
