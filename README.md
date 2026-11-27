@@ -1,0 +1,165 @@
+# check-certs
+
+Checks the TLS certificates of a list of URLs and reports, for each one:
+
+| Column | Contents |
+|---|---|
+| URL | The URL as given |
+| IP ADDRESS | The address connected to (`*` = given with the URL, see [IP overrides](#ip-overrides)) |
+| ISSUER | The certificate issuer's common name |
+| END DATE | The certificate's expiry date (UTC) |
+| ERRORS | Expired certificate, DNS resolution failure, site not reachable, TLS handshake failure, SAN mismatch, not trusted |
+
+It runs as a command-line tool (text table, CSV or HTML) or as a small web server, which can run in a container.
+
+## Build
+
+Requires Go 1.27 or later.
+
+```sh
+go build -o check-certs .
+```
+
+## Command-line usage
+
+```sh
+./check-certs [options] URL...
+./check-certs [options] -file FILE
+```
+
+A URL can be a bare host (`example.com`), `host:port` (`example.com:8443`), a full URL (`https://example.com/path`) or an IP address (`192.0.2.1`, `[2001:db8::1]:8443`). The port defaults to 443.
+
+```sh
+./check-certs google.com expired.badssl.com wrong.host.badssl.com nonexistent.invalid
+```
+
+```
+URL                    IP ADDRESS       ISSUER                                         END DATE    ERRORS
+---------------------  ---------------  ---------------------------------------------  ----------  ------------------------------------------------------------------------------------------
+google.com             142.251.210.206  WE2                                            2027-01-26  -
+expired.badssl.com     104.154.89.105   COMODO RSA Domain Validation Secure Server CA  2015-04-12  certificate expired 4246 day(s) ago
+wrong.host.badssl.com  104.154.89.105   YR1                                            2026-12-28  SAN mismatch: certificate is valid for *.badssl.com, badssl.com, not wrong.host.badssl.com
+nonexistent.invalid    -                -                                              -           DNS resolution failed: no such host
+```
+
+Options can go before or after the URLs; `--` ends option parsing.
+
+| Option | Default | Description |
+|---|---|---|
+| `-expiring N` | off | Show only certificates that are expired or expire within N days. `0` shows only expired ones. |
+| `-exclude-errors` | off | Hide URLs with any error other than an expired certificate. |
+| `-file PATH` | | Read URLs from a file, one per line (`-` for standard input). Cannot be combined with URLs on the command line. |
+| `-format FORMAT` | `table` | `table`, `csv` or `html`. |
+| `-timeout DURATION` | `10s` | Time limit per URL for DNS, connect and handshake. |
+| `-concurrency N` | `10` | Number of URLs checked at once. |
+| `-serve`, `-listen`, `-cache-ttl` | | Web server mode; see [Web server](#web-server). |
+
+Examples:
+
+```sh
+# Certificates that are expired or expire in the next 30 days, ignoring unreachable sites etc.
+./check-certs -expiring 30 -exclude-errors -file urls.txt
+
+# HTML report to a file
+./check-certs -file urls.txt -format html > report.html
+```
+
+### URL files
+
+One URL per line. Blank lines and lines starting with `#` are ignored. See [`urls.sample.txt`](urls.sample.txt) for an example covering good sites, broken certificates, an unresolvable host and a closed port.
+
+### IP overrides
+
+To check a specific server instead of the address DNS returns, add its IP address after a comma:
+
+```
+www.example.com,10.10.10.10
+```
+
+The host name is still used for SNI and to check the certificate's SAN. The report marks the address with `*` and adds a footnote (table and HTML); CSV shows the plain address.
+
+### Output formats
+
+- **table** – aligned text with a divider under the header. When writing to a terminal that is too narrow, long errors wrap within the ERRORS column (if at least 30 columns are left for it); piped output is never wrapped.
+- **csv** – one row per URL with a header row.
+- **html** – a standalone page. Rows with only an expired certificate are red, rows with other errors yellow. An empty report shows "No certificates found".
+
+### Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | No URL in the report has an error |
+| 1 | At least one URL in the report has an error |
+| 2 | Invalid usage, or the URL file could not be read |
+
+The status reflects only the URLs shown after filtering, so `check-certs -expiring 30 -exclude-errors -file urls.txt` exits 1 exactly when something needs renewing, which makes it usable from cron or CI.
+
+## Web server
+
+```sh
+./check-certs -serve -file urls.txt
+```
+
+Then open <http://localhost:8080/>. The page shows the HTML report with links at the top to switch between:
+
+- All certificates
+- Expired or expiring within 30 days
+- Expired or expiring within 7 days
+
+Check results are cached and shared by all three views. The page shows when the certificates were checked and when the cache expires, and the **Refresh now** button checks everything again immediately. The URL file is re-read on every page load, so adding or removing URLs takes effect on the next load without restarting.
+
+| Option | Default | Description |
+|---|---|---|
+| `-listen ADDRESS` | `:8080` | Address to listen on. |
+| `-cache-ttl DURATION` | `10m` | How long to reuse check results. `0` disables caching. |
+
+`-exclude-errors`, `-timeout` and `-concurrency` also apply. `-expiring`, `-format` and URLs on the command line cannot be used with `-serve`.
+
+`GET /healthz` returns `ok` for health checks. The server shuts down cleanly on SIGTERM or Ctrl-C.
+
+A page load that triggers a check takes as long as the slowest URL, up to `-timeout`.
+
+## Container
+
+The [`Containerfile`](Containerfile) builds the program (running the tests along the way) into a minimal distroless image that runs as a non-root user and serves `/data/urls.txt`.
+
+Build the image:
+
+```sh
+podman build -t check-certs .
+```
+
+Run it with your URL file bind-mounted:
+
+```sh
+podman run -d --name check-certs -p 8080:8080 \
+  -v ./urls.txt:/data/urls.txt:ro,Z \
+  check-certs
+```
+
+Then open <http://localhost:8080/>.
+
+Options after the image name are passed to `check-certs`:
+
+```sh
+podman run -d --name check-certs -p 8080:8080 \
+  -v ./urls.txt:/data/urls.txt:ro,Z \
+  check-certs -timeout 5s -concurrency 20 -cache-ttl 30m
+```
+
+The image already runs `check-certs -serve -file /data/urls.txt`; when an option is repeated, the last value wins, so `-file` and `-listen` can be overridden too.
+
+Notes:
+
+- `:Z` relabels the file for SELinux and is harmless on systems without it. `:ro` mounts it read-only.
+- Mount a single file as shown, or a directory with `-v ./config:/data:ro,Z` if your editor replaces the file when saving (some editors do, which a single-file bind mount does not follow).
+- The container exits at startup with an error in `podman logs check-certs` if `/data/urls.txt` is missing.
+- `podman stop check-certs` stops it cleanly.
+
+## Development
+
+```sh
+go test ./...        # tests use a throwaway CA and local TLS servers; no network needed
+go vet ./...
+gofmt -l .
+```
