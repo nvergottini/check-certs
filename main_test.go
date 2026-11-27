@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseInterspersed(t *testing.T) {
@@ -88,7 +89,7 @@ func TestOverrideMarking(t *testing.T) {
 	plain := Result{Input: "a.test", IP: "192.0.2.1"}
 
 	var table strings.Builder
-	if err := writeTable(&table, []Result{plain, pinned}); err != nil {
+	if err := writeTable(&table, []Result{plain, pinned}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(table.String(), "192.0.2.2*") || !strings.Contains(table.String(), overrideNote) {
@@ -96,7 +97,7 @@ func TestOverrideMarking(t *testing.T) {
 	}
 
 	table.Reset()
-	writeTable(&table, []Result{plain})
+	writeTable(&table, []Result{plain}, 0)
 	if strings.Contains(table.String(), overrideNote) {
 		t.Errorf("table has footnote without any override:\n%s", table.String())
 	}
@@ -107,5 +108,74 @@ func TestOverrideMarking(t *testing.T) {
 	}
 	if strings.Contains(csv.String(), "*") || !strings.Contains(csv.String(), "b.test,192.0.2.2,") {
 		t.Errorf("CSV should list the IP without *:\n%s", csv.String())
+	}
+}
+
+func TestTableDivider(t *testing.T) {
+	results := []Result{{Input: "longer-host.test", IP: "192.0.2.1", Issuer: "CA"}}
+	var b strings.Builder
+	if err := writeTable(&b, results, 0); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(b.String(), "\n")
+	want := "----------------  ----------  ------  --------  ------"
+	if len(lines) < 3 || strings.TrimRight(lines[1], " ") != want {
+		t.Errorf("divider = %q, want %q\n%s", lines[1], want, b.String())
+	}
+}
+
+func TestWrapText(t *testing.T) {
+	tests := []struct {
+		in    string
+		width int
+		want  []string
+	}{
+		{"", 10, []string{""}},
+		{"short", 10, []string{"short"}},
+		{"one two three four", 9, []string{"one two", "three", "four"}},
+		{"abcdefghijkl xy", 5, []string{"abcde", "fghij", "kl xy"}},
+	}
+	for _, tt := range tests {
+		if got := wrapText(tt.in, tt.width); !slices.Equal(got, tt.want) {
+			t.Errorf("wrapText(%q, %d) = %q, want %q", tt.in, tt.width, got, tt.want)
+		}
+	}
+}
+
+func TestTableWrapping(t *testing.T) {
+	long := "SAN mismatch: certificate is valid for a.example, b.example, c.example, d.example, not x.test"
+	results := []Result{{Input: "x.test", IP: "192.0.2.1", Issuer: "CA", Issues: []Issue{{Kind: IssueSANMismatch, Message: long}}}}
+	// Columns before ERRORS: "x.test"/URL 6, IP 10, ISSUER 6, END DATE 8, plus
+	// 2 spaces each = 38, so an 80-column terminal leaves 42 for ERRORS.
+	tests := []struct {
+		name      string
+		termWidth int
+		wrapped   bool
+	}{
+		{"not a terminal", 0, false},
+		{"wide enough to fit unwrapped", 200, false},
+		{"wraps to fit", 80, true},
+		{"too narrow to wrap", 60, false}, // would leave 22 < minWrapWidth
+	}
+	for _, tt := range tests {
+		var b strings.Builder
+		if err := writeTable(&b, results, tt.termWidth); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
+		if got := len(lines) > 3; got != tt.wrapped {
+			t.Errorf("%s: wrapped = %v, want %v\n%s", tt.name, got, tt.wrapped, b.String())
+			continue
+		}
+		if tt.wrapped {
+			for _, l := range lines {
+				if n := utf8.RuneCountInString(strings.TrimRight(l, " ")); n > tt.termWidth {
+					t.Errorf("%s: line is %d wide, terminal is %d: %q", tt.name, n, tt.termWidth, l)
+				}
+			}
+			if !strings.HasPrefix(lines[3], strings.Repeat(" ", 38)) {
+				t.Errorf("%s: continuation line not aligned under ERRORS: %q", tt.name, lines[3])
+			}
+		}
 	}
 }

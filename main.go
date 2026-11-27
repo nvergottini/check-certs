@@ -14,6 +14,7 @@ import (
 	"sync"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 )
 
 const usageText = `Usage: check-certs [options] URL...
@@ -125,7 +126,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "html":
 		err = writeHTML(stdout, shown, now)
 	default:
-		err = writeTable(stdout, shown)
+		termWidth := 0
+		if f, ok := stdout.(*os.File); ok {
+			termWidth = terminalWidth(f)
+		}
+		err = writeTable(stdout, shown, termWidth)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "check-certs: %v\n", err)
@@ -240,17 +245,68 @@ func row(r Result, markIP bool) []string {
 	return []string{r.Input, ip, r.Issuer, end, strings.Join(msgs, "; ")}
 }
 
-func writeTable(w io.Writer, results []Result) error {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, strings.Join(header, "\t"))
-	for _, r := range results {
-		cols := row(r, true)
-		for i, c := range cols {
+// minWrapWidth is the narrowest the ERRORS column may be wrapped to. If the
+// terminal leaves less room than this, long errors run past the edge instead.
+const minWrapWidth = 30
+
+// writeTable writes the aligned text report. If termWidth is positive and the
+// table would be wider than that, long messages in the last (ERRORS) column
+// are word-wrapped onto continuation lines so that the table fits, as long as
+// that leaves the column at least minWrapWidth wide.
+func writeTable(w io.Writer, results []Result, termWidth int) error {
+	const pad = 2 // spaces between columns
+	last := len(header) - 1
+
+	rows := make([][]string, len(results))
+	for i, r := range results {
+		rows[i] = row(r, true)
+		for j, c := range rows[i] {
 			if c == "" {
-				cols[i] = "-"
+				rows[i][j] = "-"
 			}
 		}
+	}
+
+	widths := make([]int, len(header))
+	for j, h := range header {
+		widths[j] = utf8.RuneCountInString(h)
+		for _, cols := range rows {
+			widths[j] = max(widths[j], utf8.RuneCountInString(cols[j]))
+		}
+	}
+
+	// Width left for the ERRORS column once the other columns are laid out.
+	wrapAt := 0
+	if termWidth > 0 {
+		used := 0
+		for _, wd := range widths[:last] {
+			used += wd + pad
+		}
+		if avail := termWidth - used; avail >= minWrapWidth && widths[last] > avail {
+			wrapAt = avail
+			widths[last] = avail
+		}
+	}
+
+	divider := make([]string, len(header))
+	for j, wd := range widths {
+		divider[j] = strings.Repeat("-", wd)
+	}
+
+	tw := tabwriter.NewWriter(w, 0, 0, pad, ' ', 0)
+	fmt.Fprintln(tw, strings.Join(header, "\t"))
+	fmt.Fprintln(tw, strings.Join(divider, "\t"))
+	blank := strings.Repeat("\t", last) // empty cells before a continuation line
+	for _, cols := range rows {
+		lines := []string{cols[last]}
+		if wrapAt > 0 {
+			lines = wrapText(cols[last], wrapAt)
+		}
+		cols[last] = lines[0]
 		fmt.Fprintln(tw, strings.Join(cols, "\t"))
+		for _, l := range lines[1:] {
+			fmt.Fprintln(tw, blank+l)
+		}
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -260,6 +316,32 @@ func writeTable(w io.Writer, results []Result) error {
 		return err
 	}
 	return nil
+}
+
+// wrapText splits s into lines of at most width runes, breaking at spaces.
+// A word longer than width is split across lines.
+func wrapText(s string, width int) []string {
+	var lines []string
+	var cur []rune
+	for _, word := range strings.Fields(s) {
+		wr := []rune(word)
+		if len(cur) > 0 && len(cur)+1+len(wr) <= width {
+			cur = append(append(cur, ' '), wr...)
+			continue
+		}
+		if len(cur) > 0 {
+			lines = append(lines, string(cur))
+		}
+		for len(wr) > width {
+			lines = append(lines, string(wr[:width]))
+			wr = wr[width:]
+		}
+		cur = wr
+	}
+	if len(cur) > 0 || len(lines) == 0 {
+		lines = append(lines, string(cur))
+	}
+	return lines
 }
 
 func writeCSV(w io.Writer, results []Result) error {
