@@ -1,4 +1,4 @@
-# Build:  podman build -t check-certs .
+# Build:  podman build -t check-certs --build-arg VERSION=v1.2.3 .
 # Run:    podman run -d --name check-certs -p 8080:8080 \
 #           -v ./urls.txt:/data/urls.txt:ro,Z check-certs
 # Then open http://localhost:8080/
@@ -15,8 +15,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
+ARG VERSION=dev
 RUN go test ./... && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/check-certs .
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/check-certs .
 
 # distroless/static has CA certificates (needed for the trust check) and a
 # non-root user, and nothing else.

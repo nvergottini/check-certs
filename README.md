@@ -12,6 +12,14 @@ Checks the TLS certificates of a list of URLs and reports, for each one:
 
 It runs as a command-line tool (text table, CSV or HTML) or as a small web server, which can run in a container.
 
+## Install
+
+Download an archive for your platform from the [releases page](../../releases) (Linux, macOS and Windows; amd64 and arm64). Each archive contains the `check-certs` program, this README and `urls.sample.txt`. Verify downloads against the release's `checksums.txt`:
+
+```sh
+sha256sum -c --ignore-missing check-certs_*_checksums.txt
+```
+
 ## Build
 
 Requires Go 1.27 or later.
@@ -53,6 +61,7 @@ Options can go before or after the URLs; `--` ends option parsing.
 | `-timeout DURATION` | `10s` | Time limit per URL for DNS, connect and handshake. |
 | `-concurrency N` | `10` | Number of URLs checked at once. |
 | `-serve`, `-listen`, `-cache-ttl` | | Web server mode; see [Web server](#web-server). |
+| `-version` | | Print the version and exit. |
 
 Examples:
 
@@ -129,6 +138,8 @@ Build the image:
 podman build -t check-certs .
 ```
 
+Add `--build-arg VERSION=v1.2.3` to set the version that `-version` reports (otherwise `dev`).
+
 Run it with your URL file bind-mounted:
 
 ```sh
@@ -201,6 +212,10 @@ SSL_CERT_FILE=./my-ca-bundle.pem SSL_CERT_DIR=/nonexistent ./check-certs -file u
 ### Changing the CAs
 
 The CA certificates are loaded once, at the first check. After changing them, restart the web server or container (`podman restart check-certs`).
+
+## Releases
+
+Publishing a GitHub release runs [`.github/workflows/release.yml`](.github/workflows/release.yml). It runs the tests, builds static binaries for six platforms from the release's tag (with the tag as the `-version`), and attaches them to the release with a checksums file. To rebuild an existing release, run the **Release** workflow manually from the Actions tab and enter its tag; existing files are replaced.
 
 ## Development
 

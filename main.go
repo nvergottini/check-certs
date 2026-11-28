@@ -89,9 +89,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	serveMode := fs.Bool("serve", false, "run a web server that shows the report for the URLs in -file")
 	listen := fs.String("listen", ":8080", "`address` for -serve to listen on")
 	cacheTTL := fs.Duration("cache-ttl", 10*time.Minute, "how long -serve reuses check results before checking again (0 = never cache)")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	urls, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, "check-certs", versionString())
+		return 0
 	}
 	if *concurrency < 1 {
 		*concurrency = 1

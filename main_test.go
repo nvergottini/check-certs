@@ -179,3 +179,13 @@ func TestTableWrapping(t *testing.T) {
 		}
 	}
 }
+
+func TestRunVersion(t *testing.T) {
+	old := version
+	defer func() { version = old }()
+	version = "v1.2.3"
+	var out strings.Builder
+	if code := run([]string{"-version"}, strings.NewReader(""), &out, io.Discard); code != 0 || out.String() != "check-certs v1.2.3\n" {
+		t.Errorf("exit %d, output %q", code, out.String())
+	}
+}
