@@ -30,6 +30,10 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
   th, td { text-align: left; padding: 0.4rem 0.75rem; border-bottom: 1px solid #d1d9e0; vertical-align: top; }
   th { background: #f6f8fa; }
   td.nowrap { white-space: nowrap; }
+  th a.sort { color: inherit; text-decoration: none; white-space: nowrap; }
+  th a.sort:hover { text-decoration: underline; }
+  th a.sort .arrow { display: inline-block; width: 1em; margin-left: 0.25rem; color: #59636e; }
+  th[aria-sort] a.sort .arrow { color: #0969da; }
   td.empty { text-align: center; font-style: italic; color: #59636e; padding: 1.5rem; }
   tr.expired td { background: #ffebe9; }
   tr.error td { background: #fff8c5; }
@@ -40,6 +44,8 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
     nav a { border-color: #3d444d; color: #4493f8; }
     nav a:hover { background: #151b23; }
     nav a.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+    th a.sort .arrow { color: #9198a1; }
+    th[aria-sort] a.sort .arrow { color: #4493f8; }
     th, td { border-color: #3d444d; }
     tr.expired td { background: #3c1618; }
     tr.error td { background: #332b00; }
@@ -52,14 +58,18 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
 <div class="toolbar">
 <nav>{{range .Nav}}<a href="{{.URL}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>
 <form class="refresh" method="post" action="refresh" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Checking…'">
-{{- if ge .Days 0}}<input type="hidden" name="days" value="{{.Days}}">{{end -}}
+{{- range .Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end -}}
 <button type="submit">Refresh now</button>
 </form>
 </div>
 {{- end}}
 <p class="meta">Checked {{.Generated}} · {{len .Rows}} URL(s){{with .Web}}{{with .NextCheck}} · cached until {{.}}{{end}}{{end}}</p>
 <table>
-<thead><tr>{{range .Header}}<th>{{.}}</th>{{end}}</tr></thead>
+<thead><tr>
+{{- range .Header}}
+<th{{with .Dir}} aria-sort="{{.}}"{{end}}>{{if .URL}}<a class="sort" href="{{.URL}}">{{.Label}}<span class="arrow" aria-hidden="true">{{.Arrow}}</span></a>{{else}}{{.Label}}{{end}}</th>
+{{- end}}
+</tr></thead>
 <tbody>
 {{- range .Rows}}
 <tr{{with .Class}} class="{{.}}"{{end}}>
@@ -88,9 +98,23 @@ type htmlRow struct {
 
 // webControls are the parts of the page only the web server shows.
 type webControls struct {
-	Nav       []navLink // view links at the top of the page
-	Days      int       // current view's filter, kept across "Refresh now"; negative for all
-	NextCheck string    // when the cached results expire; empty if caching is off
+	Nav       []navLink   // view links at the top of the page
+	Hidden    []formField // current view state, kept across "Refresh now"
+	Sort      []sortLink  // per column of header; zero value means not sortable
+	NextCheck string      // when the cached results expire; empty if caching is off
+}
+
+type formField struct{ Name, Value string }
+
+// sortLink makes a column header a link that sorts by that column.
+type sortLink struct {
+	URL string // page address sorted by this column; empty if not sortable
+	Dir string // "ascending" or "descending" if the page is sorted by it
+}
+
+// headerCell is one rendered <th>.
+type headerCell struct {
+	Label, URL, Dir, Arrow string
 }
 
 // navLink is one entry in the row of view links at the top of the page.
@@ -115,9 +139,26 @@ func writeHTML(w io.Writer, results []Result, checked time.Time, web *webControl
 			rows[i].Class = "expired"
 		}
 	}
+	cells := make([]headerCell, len(header))
+	for i, h := range header {
+		cells[i].Label = h
+		if web == nil || i >= len(web.Sort) || web.Sort[i].URL == "" {
+			continue
+		}
+		l := web.Sort[i]
+		cells[i].URL, cells[i].Dir = l.URL, l.Dir
+		switch l.Dir {
+		case "ascending":
+			cells[i].Arrow = "▲"
+		case "descending":
+			cells[i].Arrow = "▼"
+		default:
+			cells[i].Arrow = "↕"
+		}
+	}
 	return htmlTmpl.Execute(w, map[string]any{
 		"Generated":  checked.UTC().Format("2006-01-02 15:04 MST"),
-		"Header":     header,
+		"Header":     cells,
 		"Rows":       rows,
 		"AnyIPGiven": anyIPGiven(results),
 		"Note":       overrideNote,

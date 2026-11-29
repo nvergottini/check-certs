@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -88,39 +90,155 @@ func (s *reportServer) routes() http.Handler {
 	return mux
 }
 
-// parseDays reads the "days" view parameter; missing means all (-1).
-func parseDays(v string) (int, bool) {
-	if v == "" {
-		return -1, true
-	}
-	n, err := strconv.Atoi(v)
-	return n, err == nil && n >= 0
+// Sortable columns, as used in the "sort" query parameter.
+const (
+	sortURL = "url"
+	sortEnd = "end"
+)
+
+// viewState is what the page's query string selects: the expiry filter and
+// the sort order. It is carried through the view links, the column headers
+// and "Refresh now", so changing one keeps the others.
+type viewState struct {
+	days int    // expiry filter; negative shows all certificates
+	sort string // sortURL or sortEnd
+	desc bool
 }
 
-// viewURL is the page address for a view, relative so it also works when the
-// server sits behind a reverse proxy under a sub-path.
-func viewURL(days int) string {
-	if days < 0 {
-		return "./"
+var defaultView = viewState{days: -1, sort: sortURL}
+
+// parseView reads a viewState from query or form values. Missing values take
+// their defaults: all certificates, sorted by URL, ascending.
+func parseView(q url.Values) (viewState, error) {
+	v := defaultView
+	if d := q.Get("days"); d != "" {
+		n, err := strconv.Atoi(d)
+		if err != nil || n < 0 {
+			return v, errors.New("days must be a non-negative whole number")
+		}
+		v.days = n
 	}
-	return "./?days=" + strconv.Itoa(days)
+	switch q.Get("sort") {
+	case "", sortURL:
+	case sortEnd:
+		v.sort = sortEnd
+	default:
+		return v, errors.New(`sort must be "url" or "end"`)
+	}
+	switch q.Get("order") {
+	case "", "asc":
+	case "desc":
+		v.desc = true
+	default:
+		return v, errors.New(`order must be "asc" or "desc"`)
+	}
+	return v, nil
 }
 
-const badDays = "days must be a non-negative whole number"
+// values encodes v, leaving out defaults so the common URLs stay short.
+func (v viewState) values() url.Values {
+	q := url.Values{}
+	if v.days >= 0 {
+		q.Set("days", strconv.Itoa(v.days))
+	}
+	if v.sort != sortURL {
+		q.Set("sort", v.sort)
+	}
+	if v.desc {
+		q.Set("order", "desc")
+	}
+	return q
+}
+
+// url is the page address for v, relative so it also works when the server
+// sits behind a reverse proxy under a sub-path.
+func (v viewState) url() string {
+	if q := v.values().Encode(); q != "" {
+		return "./?" + q
+	}
+	return "./"
+}
+
+// sortResults orders results in place. The URL column sorts by host name, so
+// "https://www.github.com" sorts with "www..." rather than under "h", then by
+// the URL as written. Sorting by end date puts results without a certificate
+// last in either direction; ties sort by URL.
+func sortResults(results []Result, v viewState) {
+	host := func(r Result) string {
+		if r.Host != "" {
+			return strings.ToLower(r.Host)
+		}
+		return strings.ToLower(r.Input) // the URL could not be parsed
+	}
+	byURL := func(a, b Result) int {
+		if c := strings.Compare(host(a), host(b)); c != 0 {
+			return c
+		}
+		if c := strings.Compare(strings.ToLower(a.Input), strings.ToLower(b.Input)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Input, b.Input)
+	}
+	slices.SortStableFunc(results, func(a, b Result) int {
+		if v.sort == sortEnd {
+			switch {
+			case !a.HasCert() && !b.HasCert():
+				return byURL(a, b)
+			case !a.HasCert():
+				return 1
+			case !b.HasCert():
+				return -1
+			}
+			c := a.NotAfter.Compare(b.NotAfter)
+			if v.desc {
+				c = -c
+			}
+			if c != 0 {
+				return c
+			}
+			return byURL(a, b)
+		}
+		c := byURL(a, b)
+		if v.desc {
+			c = -c
+		}
+		return c
+	})
+}
+
+// sortHeader builds the header link for column col: it sorts ascending by
+// that column, or flips the order if the page is already sorted by it.
+func sortHeader(cur viewState, col string) sortLink {
+	next := cur
+	next.sort = col
+	next.desc = cur.sort == col && !cur.desc
+	l := sortLink{URL: next.url()}
+	if cur.sort == col {
+		l.Dir = "ascending"
+		if cur.desc {
+			l.Dir = "descending"
+		}
+	}
+	return l
+}
 
 // handleRefresh runs a full check, ignoring the cache, then sends the browser
 // back to the view it came from.
 func (s *reportServer) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	days, ok := parseDays(r.FormValue("days"))
-	if !ok {
-		http.Error(w, badDays, http.StatusBadRequest)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	v, err := parseView(r.PostForm)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if _, err := s.current(r.Context(), true); err != nil {
 		s.fileError(w, err)
 		return
 	}
-	w.Header().Set("Location", viewURL(days))
+	w.Header().Set("Location", v.url())
 	w.WriteHeader(http.StatusSeeOther)
 }
 
@@ -130,9 +248,9 @@ func (s *reportServer) fileError(w http.ResponseWriter, err error) {
 }
 
 func (s *reportServer) handleReport(w http.ResponseWriter, r *http.Request) {
-	days, ok := parseDays(r.URL.Query().Get("days"))
-	if !ok {
-		http.Error(w, badDays, http.StatusBadRequest)
+	cur, err := parseView(r.URL.Query())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	snap, err := s.current(r.Context(), false)
@@ -142,20 +260,30 @@ func (s *reportServer) handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Filter against the current time, not the check time, so the 7- and
-	// 30-day views stay accurate while results are cached.
+	// 30-day views stay accurate while results are cached. shown is a new
+	// slice, so sorting it leaves the cached order alone.
 	now := s.checker.Now()
-	f := filter{expiringWithin: days, excludeErrors: s.excludeErrors}
+	f := filter{expiringWithin: cur.days, excludeErrors: s.excludeErrors}
 	var shown []Result
 	for _, res := range snap.results {
 		if f.keep(res, now) {
 			shown = append(shown, res)
 		}
 	}
+	sortResults(shown, cur)
 
-	web := &webControls{Days: days, Nav: make([]navLink, len(views))}
-	for i, v := range views {
-		web.Nav[i] = navLink{Label: v.label, URL: viewURL(v.days), Active: v.days == days}
+	web := &webControls{Nav: make([]navLink, len(views)), Sort: make([]sortLink, len(header))}
+	for i, vw := range views {
+		target := cur
+		target.days = vw.days
+		web.Nav[i] = navLink{Label: vw.label, URL: target.url(), Active: vw.days == cur.days}
 	}
+	for name, vals := range cur.values() {
+		web.Hidden = append(web.Hidden, formField{Name: name, Value: vals[0]})
+	}
+	slices.SortFunc(web.Hidden, func(a, b formField) int { return strings.Compare(a.Name, b.Name) })
+	web.Sort[colURL] = sortHeader(cur, sortURL)
+	web.Sort[colEnd] = sortHeader(cur, sortEnd)
 	if s.ttl > 0 {
 		web.NextCheck = snap.checked.Add(s.ttl).UTC().Format("15:04 MST")
 	}

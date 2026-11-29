@@ -180,6 +180,20 @@ func TestTableWrapping(t *testing.T) {
 	}
 }
 
+func TestRunSortedByURL(t *testing.T) {
+	// Invalid URLs fail without touching the network but still get rows.
+	args := []string{"zz.test:0", "https://aa.test:0/x", "mm.test:0"}
+	for _, format := range []string{"table", "csv", "html"} {
+		var out strings.Builder
+		run(append([]string{"-format", format}, args...), strings.NewReader(""), &out, io.Discard)
+		body := out.String()
+		a, m, z := strings.Index(body, "https://aa.test:0/x"), strings.Index(body, "mm.test:0"), strings.Index(body, "zz.test:0")
+		if a < 0 || m < 0 || z < 0 || !(a < m && m < z) {
+			t.Errorf("%s: rows not sorted by URL (positions aa=%d mm=%d zz=%d)\n%s", format, a, m, z, body)
+		}
+	}
+}
+
 func TestRunVersion(t *testing.T) {
 	old := version
 	defer func() { version = old }()

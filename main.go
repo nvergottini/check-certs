@@ -139,6 +139,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// Every format uses the web page's default order: by URL (host name).
+	sortResults(shown, defaultView)
 	switch *format {
 	case "csv":
 		err = writeCSV(stdout, shown)
@@ -274,6 +276,12 @@ func checkAll(ctx context.Context, c *Checker, urls []string, n int) []Result {
 }
 
 var header = []string{"URL", "IP ADDRESS", "ISSUER", "END DATE", "ERRORS"}
+
+// Indexes into header (and row) of the columns the web page can sort by.
+const (
+	colURL = 0
+	colEnd = 3
+)
 
 // overrideNote explains the "*" that marks an IP address given with the URL.
 const overrideNote = "* IP address given with the URL instead of looked up with DNS."

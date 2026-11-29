@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -184,5 +185,159 @@ func TestReportServerCache(t *testing.T) {
 	wantChecks("edited URL file", 5) // two URLs now
 	if resp, _ := client.PostForm(ts.URL+"/refresh", url.Values{"days": {"x"}}); resp.StatusCode != 400 {
 		t.Errorf("refresh with bad days: status %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestViewState(t *testing.T) {
+	tests := []struct {
+		query   string
+		want    viewState
+		wantURL string
+		wantErr bool
+	}{
+		{"", defaultView, "./", false},
+		{"days=30", viewState{days: 30, sort: sortURL}, "./?days=30", false},
+		{"sort=url&order=asc", defaultView, "./", false},
+		{"sort=end", viewState{days: -1, sort: sortEnd}, "./?sort=end", false},
+		{"days=7&sort=end&order=desc", viewState{days: 7, sort: sortEnd, desc: true}, "./?days=7&order=desc&sort=end", false},
+		{"order=desc", viewState{days: -1, sort: sortURL, desc: true}, "./?order=desc", false},
+		{"days=-1", viewState{}, "", true},
+		{"sort=issuer", viewState{}, "", true},
+		{"order=up", viewState{}, "", true},
+	}
+	for _, tt := range tests {
+		q, _ := url.ParseQuery(tt.query)
+		got, err := parseView(q)
+		if tt.wantErr {
+			if err == nil {
+				t.Errorf("parseView(%q): want error", tt.query)
+			}
+			continue
+		}
+		if err != nil || got != tt.want || got.url() != tt.wantURL {
+			t.Errorf("parseView(%q) = %+v (url %q), %v; want %+v (url %q)", tt.query, got, got.url(), err, tt.want, tt.wantURL)
+		}
+	}
+}
+
+func TestSortResults(t *testing.T) {
+	day := func(n int) time.Time { return time.Date(2027, 1, n, 0, 0, 0, 0, time.UTC) }
+	base := []Result{
+		{Input: "https://b.test/x", Host: "b.test", NotAfter: day(1)},
+		{Input: "nocert.test", Host: "nocert.test"},
+		{Input: "A.test", Host: "A.test", NotAfter: day(3)},
+		{Input: "c.test:8443", Host: "c.test", NotAfter: day(1)},
+		{Input: "c.test", Host: "c.test", NotAfter: day(2)},
+		{Input: "000 bad url"}, // no Host: sorts by Input
+	}
+	tests := []struct {
+		v    viewState
+		want []string
+	}{
+		{viewState{sort: sortURL}, []string{"000 bad url", "A.test", "https://b.test/x", "c.test", "c.test:8443", "nocert.test"}},
+		{viewState{sort: sortURL, desc: true}, []string{"nocert.test", "c.test:8443", "c.test", "https://b.test/x", "A.test", "000 bad url"}},
+		// No certificate sorts last either way; equal dates fall back to URL.
+		{viewState{sort: sortEnd}, []string{"https://b.test/x", "c.test:8443", "c.test", "A.test", "000 bad url", "nocert.test"}},
+		{viewState{sort: sortEnd, desc: true}, []string{"A.test", "c.test", "https://b.test/x", "c.test:8443", "000 bad url", "nocert.test"}},
+	}
+	for _, tt := range tests {
+		rs := slices.Clone(base)
+		sortResults(rs, tt.v)
+		var got []string
+		for _, r := range rs {
+			got = append(got, r.Input)
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%+v: got %v, want %v", tt.v, got, tt.want)
+		}
+	}
+}
+
+func TestReportServerSorting(t *testing.T) {
+	ca := newTestCA(t)
+	now := time.Now()
+	early := ca.serve(t, "good.test", now.Add(-time.Hour), now.Add(5*24*time.Hour))
+	late := ca.serve(t, "good.test", now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	file := filepath.Join(t.TempDir(), "urls.txt")
+	// File order: late first. URL order: "good.test:<port>" compares by port.
+	os.WriteFile(file, []byte("good.test:"+late+"\ngood.test:"+early+"\n"), 0o644)
+
+	s := &reportServer{checker: testChecker(ca.pool), file: file, concurrency: 2, ttl: time.Hour, logw: io.Discard}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	client := ts.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	get := func(path string) string {
+		t.Helper()
+		resp, err := client.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("GET %s: status %d: %s", path, resp.StatusCode, b)
+		}
+		return string(b)
+	}
+	order := func(body string) []string {
+		got := []string{early, late}
+		slices.SortFunc(got, func(a, b string) int {
+			return strings.Index(body, "<td>good.test:"+a+"</td>") - strings.Index(body, "<td>good.test:"+b+"</td>")
+		})
+		return got
+	}
+	byURL := []string{early, late}
+	if strings.Compare("good.test:"+late, "good.test:"+early) < 0 {
+		byURL = []string{late, early}
+	}
+	reversed := []string{byURL[1], byURL[0]}
+
+	body := get("/")
+	if got := order(body); !slices.Equal(got, byURL) {
+		t.Errorf("default order = %v, want by URL %v", got, byURL)
+	}
+	for _, want := range []string{
+		`<th aria-sort="ascending"><a class="sort" href="./?order=desc">URL`,
+		`<th><a class="sort" href="./?sort=end">END DATE`,
+		"<th>ISSUER</th>",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("default page missing %q", want)
+		}
+	}
+
+	if got := order(get("/?order=desc")); !slices.Equal(got, reversed) {
+		t.Errorf("URL descending = %v, want %v", got, reversed)
+	}
+	if got := order(get("/?sort=end")); !slices.Equal(got, []string{early, late}) {
+		t.Errorf("end date ascending = %v, want early first", got)
+	}
+
+	// Switching views and refreshing keep the sort.
+	body = get("/?sort=end&order=desc")
+	if got := order(body); !slices.Equal(got, []string{late, early}) {
+		t.Errorf("end date descending = %v, want late first", got)
+	}
+	for _, want := range []string{
+		`href="./?days=30&amp;order=desc&amp;sort=end"`,
+		`<input type="hidden" name="order" value="desc"><input type="hidden" name="sort" value="end">`,
+		`<th aria-sort="descending"><a class="sort" href="./?sort=end">END DATE`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("sorted page missing %q", want)
+		}
+	}
+	resp, err := client.PostForm(ts.URL+"/refresh", url.Values{"sort": {"end"}, "order": {"desc"}, "days": {"30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if loc := resp.Header.Get("Location"); loc != "./?days=30&order=desc&sort=end" {
+		t.Errorf("refresh Location = %q", loc)
+	}
+
+	if resp, _ := client.Get(ts.URL + "/?sort=issuer"); resp.StatusCode != 400 {
+		t.Errorf("bad sort column: status %d, want 400", resp.StatusCode)
 	}
 }

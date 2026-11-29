@@ -44,10 +44,10 @@ A URL can be a bare host (`example.com`), `host:port` (`example.com:8443`), a fu
 ```
 URL                    IP ADDRESS       ISSUER                                         END DATE    ERRORS
 ---------------------  ---------------  ---------------------------------------------  ----------  ------------------------------------------------------------------------------------------
-google.com             142.251.210.206  WE2                                            2027-01-26  -
 expired.badssl.com     104.154.89.105   COMODO RSA Domain Validation Secure Server CA  2015-04-12  certificate expired 4246 day(s) ago
-wrong.host.badssl.com  104.154.89.105   YR1                                            2026-12-28  SAN mismatch: certificate is valid for *.badssl.com, badssl.com, not wrong.host.badssl.com
+google.com             142.251.210.206  WE2                                            2027-01-26  -
 nonexistent.invalid    -                -                                              -           DNS resolution failed: no such host
+wrong.host.badssl.com  104.154.89.105   YR1                                            2026-12-28  SAN mismatch: certificate is valid for *.badssl.com, badssl.com, not wrong.host.badssl.com
 ```
 
 Options can go before or after the URLs; `--` ends option parsing.
@@ -89,6 +89,8 @@ The host name is still used for SNI and to check the certificate's SAN. The repo
 
 ### Output formats
 
+All formats list URLs sorted by host name (so `https://go.dev/doc/` sorts under "g"), not in the order given.
+
 - **table** – aligned text with a divider under the header. When writing to a terminal that is too narrow, long errors wrap within the ERRORS column (if at least 30 columns are left for it); piped output is never wrapped.
 - **csv** – one row per URL with a header row.
 - **html** – a standalone page. Rows with only an expired certificate are red, rows with other errors yellow. An empty report shows "No certificates found".
@@ -114,6 +116,8 @@ Then open <http://localhost:8080/>. The page shows the HTML report with links at
 - All certificates
 - Expired or expiring within 30 days
 - Expired or expiring within 7 days
+
+The table is sorted by URL (by host name, so `https://www.github.com` sorts under "w"). Click the **URL** or **END DATE** header to sort by that column, and click it again to reverse the order. When sorting by end date, URLs without a certificate (DNS failures, unreachable sites) are listed last. The sort is kept when switching views or refreshing, and it is part of the page address (`?sort=end&order=desc`), so a sorted view can be bookmarked.
 
 Check results are cached and shared by all three views. The page shows when the certificates were checked and when the cache expires, and the **Refresh now** button checks everything again immediately. The URL file is re-read on every page load, so adding or removing URLs takes effect on the next load without restarting.
 
