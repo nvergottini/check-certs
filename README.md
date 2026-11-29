@@ -60,6 +60,7 @@ Options can go before or after the URLs; `--` ends option parsing.
 | `-format FORMAT` | `table` | `table`, `csv` or `html`. |
 | `-timeout DURATION` | `10s` | Time limit per URL for DNS, connect and handshake. |
 | `-concurrency N` | `10` | Number of URLs checked at once. |
+| `-mail-to`, `-mail-from`, `-mail-server`, `-mail-subject` | | Email the HTML report; see [Email](#email). |
 | `-serve`, `-listen`, `-cache-ttl` | | Web server mode; see [Web server](#web-server). |
 | `-version` | | Print the version and exit. |
 
@@ -101,9 +102,37 @@ All formats list URLs sorted by host name (so `https://go.dev/doc/` sorts under 
 |---|---|
 | 0 | No URL in the report has an error |
 | 1 | At least one URL in the report has an error |
-| 2 | Invalid usage, or the URL file could not be read |
+| 2 | Invalid usage, the URL file could not be read, or the report could not be written or mailed |
 
 The status reflects only the URLs shown after filtering, so `check-certs -expiring 30 -exclude-errors -file urls.txt` exits 1 exactly when something needs renewing, which makes it usable from cron or CI.
+
+### Email
+
+`-mail-to` emails the HTML report instead of printing it. Mail clients that don't show HTML get the text table instead. The email HTML uses inline styles and table attributes rather than a style sheet, so the colored rows also show in clients such as Outlook that drop `<style>` blocks; it has no dark-mode styling.
+
+```sh
+./check-certs -file urls.txt -expiring 30 \
+  -mail-to "ops@example.com, Security Team <security@example.com>" \
+  -mail-from "Cert Checker <certs@example.com>"
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `-mail-to ADDRESSES` | | Comma-separated recipients. Turns on email. |
+| `-mail-from ADDRESS` | | Sender address. Required with `-mail-to`. |
+| `-mail-server HOST:PORT` | `127.0.0.1:25` | SMTP server to send through. |
+| `-mail-subject TEXT` | a summary | Subject line. The default reads like `Certificate report: 20 URLs, 3 with errors`, or with `-expiring 30`, `Certificate report (expired or expiring within 30 days): 3 URLs, 1 with errors`. |
+
+- The server must accept mail without logging in; there is no SMTP authentication. The default suits a local relay such as Postfix.
+- If the server offers STARTTLS, the connection is encrypted and the server's certificate is verified. On a loopback address (`127.0.0.1`, `::1`, `localhost`) STARTTLS is skipped, since local relays usually have self-signed certificates and the traffic never leaves the machine.
+- The filters apply as usual. If nothing is left to report, no email is sent: it prints `No certificates to report after filtering; no email sent.` and exits 0. Otherwise the exit status still reports whether the mailed report has errors. A failure to send exits 2 with the server's error.
+- `-format` and `-serve` cannot be combined with `-mail-to`.
+
+For a daily email of certificates that need attention (sent only on days when there are some), add a cron entry like:
+
+```
+0 7 * * * /usr/local/bin/check-certs -file /etc/check-certs/urls.txt -expiring 30 -mail-to ops@example.com -mail-from certs@example.com
+```
 
 ## Web server
 

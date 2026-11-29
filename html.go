@@ -124,11 +124,10 @@ type navLink struct {
 	Active bool
 }
 
-// writeHTML writes a standalone HTML page. Rows whose only issue is an expired
-// certificate are tinted red; rows with any other issue are tinted yellow.
-// checked is when the certificates were checked. web adds the server's view
-// links and refresh button; it is nil for the command-line report.
-func writeHTML(w io.Writer, results []Result, checked time.Time, web *webControls) error {
+// htmlRows returns the cells of each result and whether to tint the row:
+// "expired" if its only issue is an expired certificate, "error" for any
+// other issue.
+func htmlRows(results []Result) []htmlRow {
 	rows := make([]htmlRow, len(results))
 	for i, r := range results {
 		rows[i].Cells = row(r, true)
@@ -139,6 +138,15 @@ func writeHTML(w io.Writer, results []Result, checked time.Time, web *webControl
 			rows[i].Class = "expired"
 		}
 	}
+	return rows
+}
+
+// writeHTML writes a standalone HTML page. Rows whose only issue is an expired
+// certificate are tinted red; rows with any other issue are tinted yellow.
+// checked is when the certificates were checked. web adds the server's view
+// links and refresh button; it is nil for the command-line report.
+func writeHTML(w io.Writer, results []Result, checked time.Time, web *webControls) error {
+	rows := htmlRows(results)
 	cells := make([]headerCell, len(header))
 	for i, h := range header {
 		cells[i].Label = h

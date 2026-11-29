@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/csv"
 	"flag"
@@ -42,7 +43,14 @@ now" button checks everything again. FILE is re-read on every page load, and
 a change to its URLs is picked up immediately. -expiring and -format do not
 apply with -serve; -exclude-errors, -timeout and -concurrency do.
 
-Exit status: 0 if no reported URL has an error, 1 if any does, 2 on bad usage.
+With -mail-to, the HTML report is emailed (with the text table as a plain-text
+alternative) instead of printed, unless filtering leaves nothing to report,
+in which case no email is sent. -mail-from is required; -mail-server defaults
+to 127.0.0.1:25. STARTTLS is used when the server offers it, except on
+loopback addresses. There is no SMTP authentication.
+
+Exit status: 0 if no reported URL has an error, 1 if any does, 2 on bad usage
+or if the report could not be written or mailed.
 
 Options:
 `
@@ -89,6 +97,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	serveMode := fs.Bool("serve", false, "run a web server that shows the report for the URLs in -file")
 	listen := fs.String("listen", ":8080", "`address` for -serve to listen on")
 	cacheTTL := fs.Duration("cache-ttl", 10*time.Minute, "how long -serve reuses check results before checking again (0 = never cache)")
+	mailTo := fs.String("mail-to", "", "email the HTML report to these comma-separated `addresses` instead of printing a report")
+	mailFrom := fs.String("mail-from", "", "sender `address` for -mail-to")
+	mailServer := fs.String("mail-server", "127.0.0.1:25", "SMTP server `host:port` for -mail-to")
+	mailSubject := fs.String("mail-subject", "", "subject for -mail-to (default: a summary such as \"Certificate report: 20 URLs, 3 with errors\")")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	urls, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -100,6 +112,23 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if *concurrency < 1 {
 		*concurrency = 1
+	}
+	mailOpts, err := parseMailOptions(*mailTo, *mailFrom, *mailServer, *mailSubject)
+	if err != nil {
+		fmt.Fprintf(stderr, "check-certs: %v\n", err)
+		return 2
+	}
+	if mailOpts != nil {
+		var bad string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "format" || f.Name == "serve" {
+				bad = f.Name
+			}
+		})
+		if bad != "" {
+			fmt.Fprintf(stderr, "check-certs: -%s cannot be used with -mail-to\n", bad)
+			return 2
+		}
 	}
 	if *serveMode {
 		return runServe(fs, urls, *file, *listen, *timeout, *concurrency, *excludeErrors, *cacheTTL, stderr)
@@ -141,17 +170,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	// Every format uses the web page's default order: by URL (host name).
 	sortResults(shown, defaultView)
-	switch *format {
-	case "csv":
-		err = writeCSV(stdout, shown)
-	case "html":
-		err = writeHTML(stdout, shown, now, nil)
-	default:
-		termWidth := 0
-		if f, ok := stdout.(*os.File); ok {
-			termWidth = terminalWidth(f)
-		}
-		err = writeTable(stdout, shown, termWidth)
+	if mailOpts != nil && len(shown) == 0 {
+		// Nothing left after filtering is not an error: there is nothing to
+		// report, so don't send an empty email.
+		fmt.Fprintln(stdout, "No certificates to report after filtering; no email sent.")
+		return 0
+	}
+	if mailOpts != nil {
+		err = mailReport(mailOpts, shown, now, *timeout, *expiring)
+	} else {
+		err = writeReport(stdout, *format, shown, now)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "check-certs: %v\n", err)
@@ -164,6 +192,48 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	return 0
+}
+
+// mailReport emails the HTML report, with the text table as the plain-text
+// alternative.
+func mailReport(o *mailOptions, shown []Result, now time.Time, timeout time.Duration, expiringWithin int) error {
+	var html, text bytes.Buffer
+	if err := writeEmailHTML(&html, shown, now); err != nil {
+		return err
+	}
+	if err := writeTable(&text, shown, 0); err != nil {
+		return err
+	}
+	subject := o.subject
+	if subject == "" {
+		subject = defaultSubject(shown, expiringWithin)
+	}
+	msg, err := buildMessage(o, subject, html.Bytes(), text.Bytes(), now)
+	if err != nil {
+		return err
+	}
+	if err := sendMail(o, msg, max(timeout, 30*time.Second)); err != nil {
+		return fmt.Errorf("sending mail via %s: %v", o.server, err)
+	}
+	return nil
+}
+
+// writeReport prints the report to stdout in the given format.
+func writeReport(stdout io.Writer, format string, shown []Result, now time.Time) error {
+	var err error
+	switch format {
+	case "csv":
+		err = writeCSV(stdout, shown)
+	case "html":
+		err = writeHTML(stdout, shown, now, nil)
+	default:
+		termWidth := 0
+		if f, ok := stdout.(*os.File); ok {
+			termWidth = terminalWidth(f)
+		}
+		err = writeTable(stdout, shown, termWidth)
+	}
+	return err
 }
 
 // runServe validates the -serve options and runs the web server.
