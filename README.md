@@ -60,6 +60,7 @@ Options can go before or after the URLs; `--` ends option parsing.
 | `-format FORMAT` | `table` | `table`, `csv` or `html`. |
 | `-timeout DURATION` | `10s` | Time limit per URL for DNS, connect and handshake. |
 | `-concurrency N` | `10` | Number of URLs checked at once. |
+| `-legacy-tls` | off | Also allow TLS 1.0/1.1 and weak cipher suites so old servers can be checked; see [Old servers](#old-servers). |
 | `-mail-to`, `-mail-from`, `-mail-server`, `-mail-subject` | | Email the HTML report; see [Email](#email). |
 | `-serve`, `-listen`, `-cache-ttl` | | Web server mode; see [Web server](#web-server). |
 | `-version` | | Print the version and exit. |
@@ -87,6 +88,25 @@ www.example.com,10.10.10.10
 ```
 
 The host name is still used for SNI and to check the certificate's SAN. The report marks the address with `*` and adds a footnote (table and HTML); CSV shows the plain address.
+
+### Old servers
+
+By default, servers that only offer TLS 1.0 or 1.1, or only weak cipher suites such as `TLS_RSA_WITH_AES_128_GCM_SHA256`, fail with `TLS handshake failed`. `-legacy-tls` also offers those, so their certificates can be checked:
+
+```
+URL                       IP ADDRESS      ISSUER  END DATE    ERRORS
+------------------------  --------------  ------  ----------  ------------------------------------------------------
+3des.badssl.com           104.154.89.105  YR1     2026-12-28  weak TLS: TLS 1.2, TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA
+google.com                172.217.68.113  WE2     2027-01-26  -
+static-rsa.badssl.com     104.154.89.105  YR1     2026-12-28  weak TLS: TLS 1.2, TLS_RSA_WITH_AES_256_GCM_SHA384
+tls-v1-0.badssl.com:1010  104.154.89.105  YR1     2026-12-28  weak TLS: TLS 1.0, TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA
+```
+
+- It adds the RSA key exchange suites, 3DES and CBC-SHA256 suites, and TLS 1.0/1.1. Modern servers still pick their strongest option, so they are unaffected.
+- When a connection uses one of them, the certificate is checked as usual and the ERRORS column notes `weak TLS:` with the protocol and cipher suite, so you can see which servers need upgrading.
+- The note counts toward exit status 1, but `-exclude-errors` does not hide it, and it does not tint the row in HTML reports. An expiring certificate on an old server still shows up in `-expiring 30 -exclude-errors`.
+- This is safe for a certificate checker: the connection is only used to read the certificate.
+- Works in web server mode and in the container too: `podman run ... check-certs -legacy-tls`.
 
 ### Output formats
 

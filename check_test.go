@@ -2,14 +2,18 @@ package main
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
 	"net"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,7 +85,23 @@ func newTestCA(t *testing.T) *testCA {
 // [notBefore, notAfter] and returns its port.
 func (ca *testCA) serve(t *testing.T, dnsName string, notBefore, notAfter time.Time) string {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return ca.serveWith(t, dnsName, notBefore, notAfter, nil)
+}
+
+// serveWith is serve with control over the server's TLS settings. If
+// legacy is not nil, the leaf gets an RSA key (needed for RSA key exchange)
+// and legacy adjusts the server config, e.g. to allow only old ciphers.
+func (ca *testCA) serveWith(t *testing.T, dnsName string, notBefore, notAfter time.Time, legacy func(*tls.Config)) string {
+	t.Helper()
+	var key crypto.Signer
+	var err error
+	usage := x509.KeyUsageDigitalSignature
+	if legacy != nil {
+		key, err = rsa.GenerateKey(rand.Reader, 2048)
+		usage |= x509.KeyUsageKeyEncipherment
+	} else {
+		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,16 +111,20 @@ func (ca *testCA) serve(t *testing.T, dnsName string, notBefore, notAfter time.T
 		DNSNames:     []string{dnsName},
 		NotBefore:    notBefore,
 		NotAfter:     notAfter,
-		KeyUsage:     x509.KeyUsageDigitalSignature,
+		KeyUsage:     usage,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, key.Public(), ca.key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+	cfg := &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
-	})
+	}
+	if legacy != nil {
+		legacy(cfg)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,5 +332,65 @@ func TestSANMismatchText(t *testing.T) {
 		if got := sanMismatchText(leaf, "x.test"); got != tt.want {
 			t.Errorf("got %q, want %q", got, tt.want)
 		}
+	}
+}
+
+func TestLegacyTLS(t *testing.T) {
+	ca := newTestCA(t)
+	now := time.Now()
+	valid := func(legacy func(*tls.Config)) string {
+		return ca.serveWith(t, "good.test", now.Add(-time.Hour), now.Add(30*24*time.Hour), legacy)
+	}
+	rsaOnly := valid(func(c *tls.Config) {
+		c.MaxVersion = tls.VersionTLS12
+		c.CipherSuites = []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}
+	})
+	tls10 := valid(func(c *tls.Config) {
+		c.MinVersion, c.MaxVersion = tls.VersionTLS10, tls.VersionTLS10
+	})
+	modern := ca.serve(t, "good.test", now.Add(-time.Hour), now.Add(30*24*time.Hour))
+	expiredRSA := ca.serveWith(t, "good.test", now.Add(-60*24*time.Hour), now.Add(-24*time.Hour), func(c *tls.Config) {
+		c.MaxVersion = tls.VersionTLS12
+		c.CipherSuites = []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}
+	})
+
+	tests := []struct {
+		name    string
+		port    string
+		legacy  bool
+		want    []IssueKind
+		wantMsg string
+	}{
+		{"RSA kex without -legacy-tls", rsaOnly, false, []IssueKind{IssueHandshake}, ""},
+		{"RSA kex with -legacy-tls", rsaOnly, true, []IssueKind{IssueWeakTLS}, "weak TLS: TLS 1.2, TLS_RSA_WITH_AES_128_GCM_SHA256"},
+		{"TLS 1.0 without -legacy-tls", tls10, false, []IssueKind{IssueHandshake}, ""},
+		{"TLS 1.0 with -legacy-tls", tls10, true, []IssueKind{IssueWeakTLS}, "weak TLS: TLS 1.0, "},
+		{"modern server with -legacy-tls", modern, true, nil, ""},
+		{"expired on legacy server", expiredRSA, true, []IssueKind{IssueExpired, IssueWeakTLS}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := testChecker(ca.pool)
+			c.LegacyTLS = tt.legacy
+			r := c.Check(context.Background(), "good.test:"+tt.port)
+			if got := issueKinds(r); !slices.Equal(got, tt.want) {
+				t.Fatalf("issues = %+v; want kinds %v", r.Issues, tt.want)
+			}
+			if tt.wantMsg != "" && !strings.HasPrefix(r.Issues[len(r.Issues)-1].Message, tt.wantMsg) {
+				t.Errorf("message = %q, want prefix %q", r.Issues[len(r.Issues)-1].Message, tt.wantMsg)
+			}
+			if tt.legacy && tt.want != nil && !r.HasCert() {
+				t.Error("certificate not read")
+			}
+		})
+	}
+}
+
+func TestWeakTLSIsNotExcluded(t *testing.T) {
+	now := time.Now()
+	weak := Result{Input: "old.test", NotAfter: now.Add(5 * 24 * time.Hour), Issues: []Issue{{Kind: IssueWeakTLS, Message: "weak TLS: TLS 1.0, x"}}}
+	f := filter{expiringWithin: 30, excludeErrors: true}
+	if !f.keep(weak, now) {
+		t.Error("-exclude-errors hid a result whose only issue is weak TLS")
 	}
 }

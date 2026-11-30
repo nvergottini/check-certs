@@ -49,6 +49,12 @@ in which case no email is sent. -mail-from is required; -mail-server defaults
 to 127.0.0.1:25. STARTTLS is used when the server offers it, except on
 loopback addresses. There is no SMTP authentication.
 
+-legacy-tls lets old servers that only offer TLS 1.0/1.1 or weak cipher suites
+(RSA key exchange such as TLS_RSA_WITH_AES_128_GCM_SHA256, 3DES, CBC-SHA256)
+be checked. Their certificates are checked as usual, and the ERRORS column
+gets a "weak TLS" note naming the protocol and cipher suite. That note counts
+toward exit status 1 but is not hidden by -exclude-errors.
+
 Exit status: 0 if no reported URL has an error, 1 if any does, 2 on bad usage
 or if the report could not be written or mailed.
 
@@ -101,6 +107,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	mailFrom := fs.String("mail-from", "", "sender `address` for -mail-to")
 	mailServer := fs.String("mail-server", "127.0.0.1:25", "SMTP server `host:port` for -mail-to")
 	mailSubject := fs.String("mail-subject", "", "subject for -mail-to (default: a summary such as \"Certificate report: 20 URLs, 3 with errors\")")
+	legacyTLS := fs.Bool("legacy-tls", false, "also allow TLS 1.0/1.1 and weak cipher suites (e.g. TLS_RSA_WITH_AES_128_GCM_SHA256) to check old servers; connections that use them get a \"weak TLS\" note")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	urls, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -130,8 +137,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
+	checker := newChecker(*timeout)
+	checker.LegacyTLS = *legacyTLS
 	if *serveMode {
-		return runServe(fs, urls, *file, *listen, *timeout, *concurrency, *excludeErrors, *cacheTTL, stderr)
+		return runServe(fs, urls, *file, *listen, checker, *concurrency, *excludeErrors, *cacheTTL, stderr)
 	}
 	if *file != "" {
 		if len(urls) > 0 {
@@ -156,7 +165,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "check-certs: unknown format %q (want table, csv or html)\n", *format)
 		return 2
 	}
-	checker := newChecker(*timeout)
 	results := checkAll(context.Background(), checker, urls, *concurrency)
 
 	now := checker.Now()
@@ -237,7 +245,7 @@ func writeReport(stdout io.Writer, format string, shown []Result, now time.Time)
 }
 
 // runServe validates the -serve options and runs the web server.
-func runServe(fs *flag.FlagSet, urls []string, file, listen string, timeout time.Duration, concurrency int, excludeErrors bool, cacheTTL time.Duration, stderr io.Writer) int {
+func runServe(fs *flag.FlagSet, urls []string, file, listen string, checker *Checker, concurrency int, excludeErrors bool, cacheTTL time.Duration, stderr io.Writer) int {
 	usageErr := func(msg string) int {
 		fmt.Fprintf(stderr, "check-certs: %s\n", msg)
 		return 2
@@ -264,7 +272,7 @@ func runServe(fs *flag.FlagSet, urls []string, file, listen string, timeout time
 	}
 
 	s := &reportServer{
-		checker:       newChecker(timeout),
+		checker:       checker,
 		file:          file,
 		concurrency:   concurrency,
 		excludeErrors: excludeErrors,

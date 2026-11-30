@@ -31,6 +31,7 @@ Single `main` package. The only dependency is `golang.org/x/term` (terminal widt
 Things that aren't obvious from a quick read:
 
 - The handshake uses `InsecureSkipVerify` on purpose. Expiry, hostname (`VerifyHostname`) and chain trust (`Verify`) are checked separately afterwards so they can be reported independently. The chain is verified at a time inside the leaf's validity window, so an expired leaf shows up only as "expired" and not also as "not trusted". `-exclude-errors` depends on that distinction (it keeps rows whose only issue is `IssueExpired`).
+- `-legacy-tls` (`Checker.LegacyTLS`) sets `MinVersion` TLS 1.0 and offers every suite from `tls.CipherSuites()` + `tls.InsecureCipherSuites()`. A connection below TLS 1.2 or using an insecure suite gets `IssueWeakTLS`, which `HasNonExpiryIssue` ignores (so `-exclude-errors` and row tinting don't treat it as a failure) but still counts toward exit status 1. Tests use `testCA.serveWith` to run RSA-key, old-cipher servers.
 - `CurvePreferences` deliberately excludes Go's default post-quantum key share. With it, the ClientHello was large enough that some servers (e.g. badssl.com) reset the connection.
 - The text table word-wraps the ERRORS column to the terminal width (`writeTable`), but only when stdout is a terminal and at least `minWrapWidth` columns are left; otherwise lines run long. Terminal width comes from `golang.org/x/term` in `termwidth.go`.
 - `parseInterspersed` lets flags appear after URLs, which the `flag` package alone does not allow; `--` ends flag parsing.

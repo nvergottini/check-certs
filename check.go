@@ -27,6 +27,11 @@ const (
 	IssueNotYetValid
 	IssueSANMismatch
 	IssueUntrusted
+	// IssueWeakTLS means the connection used TLS 1.0/1.1 or a cipher suite Go
+	// classes as insecure, which only happens with -legacy-tls. The
+	// certificate was still checked normally, so this is a note about the
+	// server rather than a failure to check it.
+	IssueWeakTLS
 )
 
 // Issue is one problem found while checking a URL.
@@ -61,10 +66,11 @@ func (r Result) HasIssue(kind IssueKind) bool {
 }
 
 // HasNonExpiryIssue reports whether the result has any issue other than an
-// expired certificate.
+// expired certificate or a weak-TLS note. -exclude-errors and the HTML row
+// tint use it, so a legacy server's expiring certificate is not hidden.
 func (r Result) HasNonExpiryIssue() bool {
 	for _, is := range r.Issues {
-		if is.Kind != IssueExpired {
+		if is.Kind != IssueExpired && is.Kind != IssueWeakTLS {
 			return true
 		}
 	}
@@ -82,6 +88,34 @@ type Checker struct {
 	Roots    *x509.CertPool                                           // trust roots; nil means the system pool
 	Now      func() time.Time                                         // clock used for expiry checks
 	LookupIP func(ctx context.Context, host string) ([]net.IP, error) // DNS resolver
+
+	// LegacyTLS also offers TLS 1.0/1.1 and the cipher suites Go no longer
+	// enables by default (RSA key exchange, 3DES, CBC-SHA256), so old
+	// servers can be checked. Safe here: the connection is only used to read
+	// the certificate.
+	LegacyTLS bool
+}
+
+// legacyCipherSuites is every cipher suite Go implements, secure ones first.
+// TLS 1.3 suites are not configurable and are always offered.
+var legacyCipherSuites = func() []uint16 {
+	var ids []uint16
+	for _, cs := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
+		ids = append(ids, cs.ID)
+	}
+	return ids
+}()
+
+// weakTLS describes the negotiated connection if it is below TLS 1.2 or uses
+// an insecure cipher suite, e.g. "TLS 1.0, TLS_RSA_WITH_AES_128_CBC_SHA".
+func weakTLS(st tls.ConnectionState) (string, bool) {
+	weak := st.Version < tls.VersionTLS12
+	for _, cs := range tls.InsecureCipherSuites() {
+		if cs.ID == st.CipherSuite {
+			weak = true
+		}
+	}
+	return tls.VersionName(st.Version) + ", " + tls.CipherSuiteName(st.CipherSuite), weak
 }
 
 func newChecker(timeout time.Duration) *Checker {
@@ -212,6 +246,10 @@ func (c *Checker) Check(ctx context.Context, raw string) Result {
 		// reset the connection, and key exchange strength is irrelevant here.
 		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521},
 	}
+	if c.LegacyTLS {
+		cfg.MinVersion = tls.VersionTLS10
+		cfg.CipherSuites = legacyCipherSuites
+	}
 	if net.ParseIP(host) == nil {
 		cfg.ServerName = host
 	}
@@ -220,7 +258,8 @@ func (c *Checker) Check(ctx context.Context, raw string) Result {
 		res.addIssue(IssueHandshake, "TLS handshake failed: %s", netErrText(err))
 		return res
 	}
-	certs := tlsConn.ConnectionState().PeerCertificates
+	state := tlsConn.ConnectionState()
+	certs := state.PeerCertificates
 	if len(certs) == 0 {
 		res.addIssue(IssueHandshake, "TLS handshake failed: server sent no certificate")
 		return res
@@ -261,6 +300,9 @@ func (c *Checker) Check(ctx context.Context, raw string) Result {
 	})
 	if err != nil {
 		res.addIssue(IssueUntrusted, "not trusted: %s", strings.TrimPrefix(err.Error(), "x509: "))
+	}
+	if desc, weak := weakTLS(state); weak {
+		res.addIssue(IssueWeakTLS, "weak TLS: %s", desc)
 	}
 	return res
 }
