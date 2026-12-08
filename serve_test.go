@@ -341,3 +341,94 @@ func TestReportServerSorting(t *testing.T) {
 		t.Errorf("bad sort column: status %d, want 400", resp.StatusCode)
 	}
 }
+
+func TestCleanBasePath(t *testing.T) {
+	tests := []struct {
+		in, want string
+		wantErr  bool
+	}{
+		{"", "", false},
+		{"/", "", false},
+		{"/certs", "/certs", false},
+		{"/certs/", "/certs", false},
+		{"/tools/check-certs_v2", "/tools/check-certs_v2", false},
+		{"certs", "", true},
+		{"/a//b", "", true},
+		{"/a/../b", "", true},
+		{"/{x}", "", true},
+		{"/with space", "", true},
+	}
+	for _, tt := range tests {
+		got, err := cleanBasePath(tt.in)
+		if (err != nil) != tt.wantErr || got != tt.want {
+			t.Errorf("cleanBasePath(%q) = %q, %v; want %q, error %v", tt.in, got, err, tt.want, tt.wantErr)
+		}
+	}
+}
+
+func TestReportServerBasePath(t *testing.T) {
+	ca := newTestCA(t)
+	now := time.Now()
+	port := ca.serve(t, "good.test", now.Add(-time.Hour), now.Add(30*24*time.Hour))
+	file := filepath.Join(t.TempDir(), "urls.txt")
+	os.WriteFile(file, []byte("good.test:"+port+"\n"), 0o644)
+
+	s := &reportServer{checker: testChecker(ca.pool), file: file, concurrency: 1, ttl: time.Hour, basePath: "/tools/certs", logw: io.Discard}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	client := ts.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	tests := []struct {
+		method, path string
+		status       int
+		location     string
+	}{
+		{"GET", "/tools/certs/", 200, ""},
+		{"GET", "/tools/certs/?days=30&sort=end", 200, ""},
+		{"GET", "/tools/certs", 301, "/tools/certs/"},
+		{"GET", "/tools/certs?days=7", 301, "/tools/certs/?days=7"},
+		{"GET", "/tools/certs/healthz", 200, ""},
+		{"GET", "/healthz", 200, ""},
+		{"POST", "/tools/certs/refresh", 303, "./"},
+		{"GET", "/", 404, ""},
+		{"POST", "/refresh", 404, ""},
+		{"GET", "/tools/certsx/", 404, ""},
+	}
+	for _, tt := range tests {
+		req, _ := http.NewRequest(tt.method, ts.URL+tt.path, nil)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tt.status || resp.Header.Get("Location") != tt.location {
+			t.Errorf("%s %s: status %d, Location %q; want %d, %q", tt.method, tt.path, resp.StatusCode, resp.Header.Get("Location"), tt.status, tt.location)
+		}
+	}
+
+	// The page's own links stay relative, so they resolve under the base path.
+	resp, err := client.Get(ts.URL + "/tools/certs/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	for _, want := range []string{`href="./?days=30"`, `action="refresh"`, `href="./?sort=end"`} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("page missing relative link %q", want)
+		}
+	}
+	if strings.Contains(string(body), `href="/`) {
+		t.Error("page contains an absolute link")
+	}
+}
+
+func TestRunServeBadBasePath(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "urls.txt")
+	os.WriteFile(file, []byte("a.test\n"), 0o644)
+	var stderr strings.Builder
+	if code := run([]string{"-serve", "-file", file, "-base-path", "certs"}, strings.NewReader(""), io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "must start with /") {
+		t.Errorf("exit %d, stderr %q", code, stderr.String())
+	}
+}

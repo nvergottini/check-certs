@@ -39,6 +39,7 @@ type reportServer struct {
 	concurrency   int
 	excludeErrors bool
 	ttl           time.Duration // 0 disables caching
+	basePath      string        // "" for the root, else e.g. "/certs" (see cleanBasePath)
 	logw          io.Writer
 
 	mu     sync.Mutex // held while checking, so concurrent requests share one check
@@ -80,13 +81,53 @@ func (s *reportServer) current(ctx context.Context, force bool) (*snapshot, erro
 	return s.cached, nil
 }
 
+// cleanBasePath validates -base-path and returns it without a trailing slash:
+// "" for the root, else something like "/certs" or "/tools/certs".
+func cleanBasePath(p string) (string, error) {
+	p = strings.TrimRight(p, "/")
+	if p == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("-base-path must start with /, got %q", p)
+	}
+	for _, seg := range strings.Split(p[1:], "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("-base-path %q has an empty, . or .. segment", p)
+		}
+		for _, r := range seg {
+			ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-._~", r)
+			if !ok {
+				return "", fmt.Errorf("-base-path %q may only contain letters, digits, - . _ ~ and /", p)
+			}
+		}
+	}
+	return p, nil
+}
+
+// routes serves the app under s.basePath. Page links are relative, so they
+// need no change; only the routes and the redirect from the path without a
+// trailing slash know the base path.
 func (s *reportServer) routes() http.Handler {
+	b := s.basePath
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", s.handleReport)
-	mux.HandleFunc("POST /refresh", s.handleRefresh)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintln(w, "ok")
-	})
+	mux.HandleFunc("GET "+b+"/{$}", s.handleReport)
+	mux.HandleFunc("POST "+b+"/refresh", s.handleRefresh)
+	health := func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") }
+	mux.HandleFunc("GET "+b+"/healthz", health)
+	if b != "" {
+		// Container health checks that hit the server directly keep working.
+		mux.HandleFunc("GET /healthz", health)
+		// "/certs" must become "/certs/", or the page's relative links would
+		// resolve against "/".
+		mux.HandleFunc("GET "+b, func(w http.ResponseWriter, r *http.Request) {
+			target := b + "/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusMovedPermanently)
+		})
+	}
 	return mux
 }
 
@@ -313,7 +354,7 @@ func serve(addr string, s *reportServer) error {
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	fmt.Fprintf(s.logw, "check-certs: serving reports for %s on %s\n", s.file, addr)
+	fmt.Fprintf(s.logw, "check-certs: serving reports for %s on %s at %s/\n", s.file, addr, s.basePath)
 
 	select {
 	case err := <-errc:

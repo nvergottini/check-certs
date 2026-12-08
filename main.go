@@ -102,6 +102,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	file := fs.String("file", "", "read URLs from `path`, one per line (\"-\" for standard input)")
 	serveMode := fs.Bool("serve", false, "run a web server that shows the report for the URLs in -file")
 	listen := fs.String("listen", ":8080", "`address` for -serve to listen on")
+	basePath := fs.String("base-path", "/", "URL `path` for -serve to serve the app under, e.g. /certs (for a reverse proxy that does not strip the prefix)")
 	cacheTTL := fs.Duration("cache-ttl", 10*time.Minute, "how long -serve reuses check results before checking again (0 = never cache)")
 	mailTo := fs.String("mail-to", "", "email the HTML report to these comma-separated `addresses` instead of printing a report")
 	mailFrom := fs.String("mail-from", "", "sender `address` for -mail-to")
@@ -140,7 +141,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	checker := newChecker(*timeout)
 	checker.LegacyTLS = *legacyTLS
 	if *serveMode {
-		return runServe(fs, urls, *file, *listen, checker, *concurrency, *excludeErrors, *cacheTTL, stderr)
+		return runServe(fs, urls, *file, *listen, *basePath, checker, *concurrency, *excludeErrors, *cacheTTL, stderr)
 	}
 	if *file != "" {
 		if len(urls) > 0 {
@@ -245,7 +246,7 @@ func writeReport(stdout io.Writer, format string, shown []Result, now time.Time)
 }
 
 // runServe validates the -serve options and runs the web server.
-func runServe(fs *flag.FlagSet, urls []string, file, listen string, checker *Checker, concurrency int, excludeErrors bool, cacheTTL time.Duration, stderr io.Writer) int {
+func runServe(fs *flag.FlagSet, urls []string, file, listen, basePath string, checker *Checker, concurrency int, excludeErrors bool, cacheTTL time.Duration, stderr io.Writer) int {
 	usageErr := func(msg string) int {
 		fmt.Fprintf(stderr, "check-certs: %s\n", msg)
 		return 2
@@ -271,7 +272,12 @@ func runServe(fs *flag.FlagSet, urls []string, file, listen string, checker *Che
 		return usageErr(err.Error())
 	}
 
+	base, err := cleanBasePath(basePath)
+	if err != nil {
+		return usageErr(err.Error())
+	}
 	s := &reportServer{
+		basePath:      base,
 		checker:       checker,
 		file:          file,
 		concurrency:   concurrency,

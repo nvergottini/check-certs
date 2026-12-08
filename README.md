@@ -62,7 +62,7 @@ Options can go before or after the URLs; `--` ends option parsing.
 | `-concurrency N` | `10` | Number of URLs checked at once. |
 | `-legacy-tls` | off | Also allow TLS 1.0/1.1 and weak cipher suites so old servers can be checked; see [Old servers](#old-servers). |
 | `-mail-to`, `-mail-from`, `-mail-server`, `-mail-subject` | | Email the HTML report; see [Email](#email). |
-| `-serve`, `-listen`, `-cache-ttl` | | Web server mode; see [Web server](#web-server). |
+| `-serve`, `-listen`, `-base-path`, `-cache-ttl` | | Web server mode; see [Web server](#web-server). |
 | `-version` | | Print the version and exit. |
 
 Examples:
@@ -173,11 +173,26 @@ Check results are cached and shared by all three views. The page shows when the 
 | Option | Default | Description |
 |---|---|---|
 | `-listen ADDRESS` | `:8080` | Address to listen on. |
+| `-base-path PATH` | `/` | URL path to serve the app under, e.g. `/certs`. See [Base path](#base-path). |
 | `-cache-ttl DURATION` | `10m` | How long to reuse check results. `0` disables caching. |
 
 `-exclude-errors`, `-timeout` and `-concurrency` also apply. `-expiring`, `-format` and URLs on the command line cannot be used with `-serve`.
 
 `GET /healthz` returns `ok` for health checks. The server shuts down cleanly on SIGTERM or Ctrl-C.
+
+### Base path
+
+By default the app is served at `/`. To serve it under another path, for example behind a reverse proxy that forwards `https://tools.example.com/certs/` to the server without removing `/certs`, use `-base-path`:
+
+```sh
+./check-certs -serve -file urls.txt -base-path /certs
+```
+
+The report is then at `http://localhost:8080/certs/`. `/certs` without the trailing slash redirects there, and everything else outside `/certs/` returns 404. The health check answers at both `/certs/healthz` and `/healthz`, so a container health check that calls the server directly works either way.
+
+The path may contain letters, digits, `-`, `.`, `_`, `~` and `/`.
+
+If your proxy removes the prefix before forwarding, you don't need `-base-path`: the page's links are relative, so it works under any prefix as long as the address ends with a slash.
 
 A page load that triggers a check takes as long as the slowest URL, up to `-timeout`.
 
