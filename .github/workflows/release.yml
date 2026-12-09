@@ -63,7 +63,7 @@ jobs:
           [ "$GOOS" = windows ] && exe=check-certs.exe
           mkdir -p "dist/$name"
           go build -trimpath -ldflags="-s -w -X main.version=$TAG" -o "dist/$name/$exe" .
-          cp README.md urls.sample.txt "dist/$name/"
+          cp LICENSE README.md urls.sample.txt "dist/$name/"
           cd dist
           if [ "$GOOS" = windows ]; then
             zip -qr "$name.zip" "$name"
