@@ -178,6 +178,8 @@ Check results are cached and shared by all three views. The page shows when the 
 
 `-exclude-errors`, `-timeout` and `-concurrency` also apply. `-expiring`, `-format` and URLs on the command line cannot be used with `-serve`.
 
+**Download CSV** saves the rows currently shown, with the same view and sort, as a CSV file named after the check time (for example `check-certs-20261208-1430.csv`). It uses the cached results, like the page. The file is also available directly at `report.csv`, taking the same query parameters as the page, e.g. `curl -O -J 'http://localhost:8080/report.csv?days=30'`.
+
 `GET /healthz` returns `ok` for health checks. The server shuts down cleanly on SIGTERM or Ctrl-C.
 
 ### Base path

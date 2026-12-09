@@ -112,6 +112,7 @@ func (s *reportServer) routes() http.Handler {
 	b := s.basePath
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+b+"/{$}", s.handleReport)
+	mux.HandleFunc("GET "+b+"/report.csv", s.handleCSV)
 	mux.HandleFunc("POST "+b+"/refresh", s.handleRefresh)
 	health := func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") }
 	mux.HandleFunc("GET "+b+"/healthz", health)
@@ -189,6 +190,14 @@ func (v viewState) values() url.Values {
 		q.Set("order", "desc")
 	}
 	return q
+}
+
+// csvURL is the CSV download of v, relative like url.
+func (v viewState) csvURL() string {
+	if q := v.values().Encode(); q != "" {
+		return "report.csv?" + q
+	}
+	return "report.csv"
 }
 
 // url is the page address for v, relative so it also works when the server
@@ -288,16 +297,19 @@ func (s *reportServer) fileError(w http.ResponseWriter, err error) {
 	http.Error(w, "cannot read URL file: "+err.Error(), http.StatusInternalServerError)
 }
 
-func (s *reportServer) handleReport(w http.ResponseWriter, r *http.Request) {
+// viewResults parses the view from the query string and returns the cached
+// (or freshly checked) results it selects, filtered and sorted. On failure
+// it has already written the error response and returns ok false.
+func (s *reportServer) viewResults(w http.ResponseWriter, r *http.Request) (cur viewState, snap *snapshot, shown []Result, ok bool) {
 	cur, err := parseView(r.URL.Query())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return cur, nil, nil, false
 	}
-	snap, err := s.current(r.Context(), false)
+	snap, err = s.current(r.Context(), false)
 	if err != nil {
 		s.fileError(w, err)
-		return
+		return cur, nil, nil, false
 	}
 
 	// Filter against the current time, not the check time, so the 7- and
@@ -305,13 +317,40 @@ func (s *reportServer) handleReport(w http.ResponseWriter, r *http.Request) {
 	// slice, so sorting it leaves the cached order alone.
 	now := s.checker.Now()
 	f := filter{expiringWithin: cur.days, excludeErrors: s.excludeErrors}
-	var shown []Result
 	for _, res := range snap.results {
 		if f.keep(res, now) {
 			shown = append(shown, res)
 		}
 	}
 	sortResults(shown, cur)
+	return cur, snap, shown, true
+}
+
+// handleCSV sends the same rows as the page for the same query string, as a
+// CSV attachment named after the check time.
+func (s *reportServer) handleCSV(w http.ResponseWriter, r *http.Request) {
+	_, snap, shown, ok := s.viewResults(w, r)
+	if !ok {
+		return
+	}
+	var buf bytes.Buffer
+	if err := writeCSV(&buf, shown); err != nil {
+		fmt.Fprintf(s.logw, "check-certs: writing CSV: %v\n", err)
+		http.Error(w, "cannot write CSV", http.StatusInternalServerError)
+		return
+	}
+	name := "check-certs-" + snap.checked.UTC().Format("20060102-1504") + ".csv"
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(buf.Bytes())
+}
+
+func (s *reportServer) handleReport(w http.ResponseWriter, r *http.Request) {
+	cur, snap, shown, ok := s.viewResults(w, r)
+	if !ok {
+		return
+	}
 
 	web := &webControls{Nav: make([]navLink, len(views)), Sort: make([]sortLink, len(header))}
 	for i, vw := range views {
@@ -325,6 +364,7 @@ func (s *reportServer) handleReport(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(web.Hidden, func(a, b formField) int { return strings.Compare(a.Name, b.Name) })
 	web.Sort[colURL] = sortHeader(cur, sortURL)
 	web.Sort[colEnd] = sortHeader(cur, sortEnd)
+	web.CSVURL = cur.csvURL()
 	if s.ttl > 0 {
 		web.NextCheck = snap.checked.Add(s.ttl).UTC().Format("15:04 MST")
 	}

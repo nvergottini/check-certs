@@ -18,6 +18,9 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
   p.meta { color: #59636e; margin-top: 0; }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0.75rem 0; }
   nav { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+  a.download { padding: 0.35rem 0.9rem; border: 1px solid #d1d9e0; border-radius: 6px; color: #0969da; text-decoration: none; }
+  a.download:hover { background: #f6f8fa; }
   form.refresh { margin: 0; }
   form.refresh button { font: inherit; padding: 0.35rem 0.9rem; border: 1px solid #1f883d; border-radius: 6px; background: #1f883d; color: #fff; cursor: pointer; }
   form.refresh button:hover { background: #1a7f37; }
@@ -42,7 +45,8 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
     p.meta, p.note, td.empty { color: #9198a1; }
     th { background: #151b23; }
     nav a { border-color: #3d444d; color: #4493f8; }
-    nav a:hover { background: #151b23; }
+    nav a:hover, a.download:hover { background: #151b23; }
+    a.download { border-color: #3d444d; color: #4493f8; }
     nav a.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
     th a.sort .arrow { color: #9198a1; }
     th[aria-sort] a.sort .arrow { color: #4493f8; }
@@ -57,10 +61,13 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
 {{- with .Web}}
 <div class="toolbar">
 <nav>{{range .Nav}}<a href="{{.URL}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>
+<div class="actions">
+<a class="download" href="{{.CSVURL}}" download>Download CSV</a>
 <form class="refresh" method="post" action="refresh" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Checking…'">
 {{- range .Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end -}}
 <button type="submit">Refresh now</button>
 </form>
+</div>
 </div>
 {{- end}}
 <p class="meta">Checked {{.Generated}} · {{len .Rows}} URL(s){{with .Web}}{{with .NextCheck}} · cached until {{.}}{{end}}{{end}}</p>
@@ -102,6 +109,7 @@ type webControls struct {
 	Hidden    []formField // current view state, kept across "Refresh now"
 	Sort      []sortLink  // per column of header; zero value means not sortable
 	NextCheck string      // when the cached results expire; empty if caching is off
+	CSVURL    string      // the current view as a CSV download
 }
 
 type formField struct{ Name, Value string }

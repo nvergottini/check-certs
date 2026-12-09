@@ -389,6 +389,8 @@ func TestReportServerBasePath(t *testing.T) {
 		{"GET", "/tools/certs", 301, "/tools/certs/"},
 		{"GET", "/tools/certs?days=7", 301, "/tools/certs/?days=7"},
 		{"GET", "/tools/certs/healthz", 200, ""},
+		{"GET", "/tools/certs/report.csv?days=30", 200, ""},
+		{"GET", "/report.csv", 404, ""},
 		{"GET", "/healthz", 200, ""},
 		{"POST", "/tools/certs/refresh", 303, "./"},
 		{"GET", "/", 404, ""},
@@ -430,5 +432,59 @@ func TestRunServeBadBasePath(t *testing.T) {
 	var stderr strings.Builder
 	if code := run([]string{"-serve", "-file", file, "-base-path", "certs"}, strings.NewReader(""), io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "must start with /") {
 		t.Errorf("exit %d, stderr %q", code, stderr.String())
+	}
+}
+
+func TestReportServerCSV(t *testing.T) {
+	ca := newTestCA(t)
+	now := time.Now()
+	soon := ca.serve(t, "soon.test", now.Add(-time.Hour), now.Add(5*24*time.Hour))
+	later := ca.serve(t, "later.test", now.Add(-time.Hour), now.Add(60*24*time.Hour))
+	file := filepath.Join(t.TempDir(), "urls.txt")
+	os.WriteFile(file, []byte("soon.test:"+soon+"\nlater.test:"+later+"\n"), 0o644)
+
+	s := &reportServer{checker: testChecker(ca.pool), file: file, concurrency: 2, ttl: time.Hour, logw: io.Discard}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	get := func(path string) (*http.Response, string) {
+		t.Helper()
+		resp, err := ts.Client().Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp, string(body)
+	}
+
+	resp, body := get("/report.csv?sort=end&order=desc")
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/csv; charset=utf-8" {
+		t.Errorf("Content-Type %q", ct)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, `attachment; filename="check-certs-`) || !strings.HasSuffix(cd, `.csv"`) {
+		t.Errorf("Content-Disposition %q", cd)
+	}
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "URL,") || !strings.HasPrefix(lines[1], "later.test:") || !strings.HasPrefix(lines[2], "soon.test:") {
+		t.Errorf("sorted CSV:\n%s", body)
+	}
+
+	_, body = get("/report.csv?days=7")
+	lines = strings.Split(strings.TrimSpace(body), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[1], "soon.test:") {
+		t.Errorf("filtered CSV:\n%s", body)
+	}
+
+	if resp, _ := get("/report.csv?days=x"); resp.StatusCode != 400 {
+		t.Errorf("bad days: status %d", resp.StatusCode)
+	}
+
+	_, page := get("/?days=7&sort=end")
+	if !strings.Contains(page, `href="report.csv?days=7&amp;sort=end" download`) {
+		t.Errorf("page lacks CSV link for the current view")
 	}
 }
