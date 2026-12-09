@@ -294,3 +294,7 @@ go test ./...        # tests use a throwaway CA and local TLS servers; no networ
 go vet ./...
 gofmt -l .
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
