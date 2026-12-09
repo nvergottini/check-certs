@@ -14,7 +14,7 @@ It runs as a command-line tool (text table, CSV or HTML) or as a small web serve
 
 ## Install
 
-Download an archive for your platform from the [releases page](../../releases) (Linux, macOS and Windows; amd64 and arm64). Each archive contains the `check-certs` program, this README, `LICENSE` and `urls.sample.txt`. Verify downloads against the release's `checksums.txt`:
+Download an archive for your platform from the [releases page](../../releases) (Linux, macOS and Windows; amd64 and arm64). Each archive contains the `check-certs` program, this README, `LICENSE`, `THIRD_PARTY_NOTICES.txt` (licenses of the Go standard library and modules compiled in) and `urls.sample.txt`. Verify downloads against the release's `checksums.txt`:
 
 ```sh
 sha256sum -c --ignore-missing check-certs_*_checksums.txt

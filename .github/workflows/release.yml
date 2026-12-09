@@ -64,6 +64,18 @@ jobs:
           mkdir -p "dist/$name"
           go build -trimpath -ldflags="-s -w -X main.version=$TAG" -o "dist/$name/$exe" .
           cp LICENSE README.md urls.sample.txt "dist/$name/"
+          # License notices for everything compiled into this binary: the Go
+          # standard library and each third-party module this GOOS/GOARCH uses.
+          {
+            echo "check-certs includes the following third-party software."
+            printf '\n==== Go standard library %s ====\n\n' "$(go env GOVERSION)"
+            cat "$(go env GOROOT)/LICENSE"
+            go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' . | sort -u |
+            while read -r path ver dir; do
+              printf '\n==== %s %s ====\n\n' "$path" "$ver"
+              cat "$dir/LICENSE"
+            done
+          } > "dist/$name/THIRD_PARTY_NOTICES.txt"
           cd dist
           if [ "$GOOS" = windows ]; then
             zip -qr "$name.zip" "$name"
